@@ -1,0 +1,76 @@
+project:
+ org_name: "Your Organization Name"
+ timezone: "UTC"
+
+
+openai:
+ model: "gpt-4.1-mini"   # Options: gpt-4, gpt-4.1-mini, gpt-3.5-turbo
+ max_output_tokens: 5000
+
+
+window_hours: 720  # Look back 1 day (adjust as needed)
+
+
+# Add threat actors relevant to your organization
+# Examples from public threat intelligence:
+threat_actors:
+ - "APT28"
+ - "Lazarus Group"
+ - "FIN7"
+ - "Conti"
+ - "MuddyWater"
+ # Add more actors based on your threat model
+
+
+# Feeds to check (RSS/Atom)
+feeds:
+ - name: "Dark Reading"
+   url: "https://www.darkreading.com/rss.xml"
+   # Note: RSS feed works well, but article scraping is blocked (403 Forbidden)
+   # Provides titles and summaries for initial triage
+   # Analysts can manually visit links for full content
+   drop_if_title_starts_with:
+     - "[beacon detected]"
+   drop_if_title_contains:
+     - "sponsored"
+   drop_if_link_contains:
+     - "/events/"
+ 
+ - name: "The Hacker News"
+   url: "https://feeds.feedburner.com/TheHackersNews"
+   # Full article scraping works well
+ 
+ - name: "Secure List Feed"
+   url: "https://securelist.com/feed/"
+   # Full article scraping works well
+ 
+ # Additional recommended feeds (scraping-friendly):
+ # - name: "Bleeping Computer"
+ #   url: "https://www.bleepingcomputer.com/feed/"
+ # - name: "Krebs on Security"
+ #   url: "https://krebsonsecurity.com/feed/"
+ # - name: "Threatpost"
+ #   url: "https://threatpost.com/feed/"
+ # - name: "Security Affairs"
+ #   url: "https://securityaffairs.com/feed"
+
+
+# Optional: global prefiltering for all feeds
+prefilter:
+ drop_title_prefixes:
+   - "[beacon detected]"
+ drop_title_contains:
+   - "press release"
+
+
+# Optional: only run ChatGPT validation if article also contains one of these keywords
+# (helps reduce spend; actor mention must still be present)
+#must_also_contain_any:
+ #- "campaign"
+ #- "malware"
+ #- "backdoor"
+
+
+output:
+ out_dir: "./out"
+ file_prefix: "daily_threat_intel"

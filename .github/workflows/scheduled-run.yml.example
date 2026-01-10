@@ -1,0 +1,161 @@
+# Example GitHub Actions Workflow for Automated Threat Hunting
+# 
+# SETUP INSTRUCTIONS:
+# 1. Fork this repository to your GitHub account
+# 2. Go to Settings → Secrets and variables → Actions
+# 3. Add a new repository secret:
+#    Name: OPENAI_API_KEY
+#    Value: your-openai-api-key
+# 4. Copy this file to .github/workflows/scheduled-run.yml
+# 5. Uncomment the schedule trigger below
+# 6. Commit and push
+#
+# IMPORTANT: This will run on GitHub's servers and use GitHub Actions minutes.
+# Free tier: 2,000 minutes/month for private repos, unlimited for public repos.
+
+name: Scheduled Threat Hunt
+
+on:
+  # Uncomment to run automatically on a schedule
+  # schedule:
+  #   # Run daily at 8:00 AM UTC (adjust to your timezone)
+  #   - cron: '0 8 * * *'
+  #   
+  #   # Other schedule examples:
+  #   # Every 6 hours: '0 */6 * * *'
+  #   # Twice daily (8 AM and 8 PM UTC): '0 8,20 * * *'
+  #   # Weekly on Monday at 9 AM UTC: '0 9 * * 1'
+  
+  # Manual trigger for testing
+  workflow_dispatch:
+    inputs:
+      max_items:
+        description: 'Limit number of items (for testing)'
+        required: false
+        default: ''
+      min_confidence:
+        description: 'Minimum confidence score (0.0-1.0)'
+        required: false
+        default: '0.0'
+
+jobs:
+  threat-hunt:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v3
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+    
+    - name: Cache Python dependencies
+      uses: actions/cache@v3
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('requirements.txt') }}
+        restore-keys: |
+          ${{ runner.os }}-pip-
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+    
+    - name: Run threat hunting script
+      env:
+        OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      run: |
+        # Build command with optional parameters
+        CMD="python threat_hunting_script_v2.py"
+        
+        # Add max-items if specified (for manual runs)
+        if [ -n "${{ github.event.inputs.max_items }}" ]; then
+          CMD="$CMD --max-items ${{ github.event.inputs.max_items }}"
+        fi
+        
+        # Add min-confidence if specified
+        if [ -n "${{ github.event.inputs.min_confidence }}" ] && [ "${{ github.event.inputs.min_confidence }}" != "0.0" ]; then
+          CMD="$CMD --min-confidence ${{ github.event.inputs.min_confidence }}"
+        fi
+        
+        # Run the command
+        echo "Running: $CMD"
+        $CMD
+    
+    - name: Upload reports as artifacts
+      uses: actions/upload-artifact@v3
+      if: always()  # Upload even if the script fails
+      with:
+        name: threat-intel-reports-${{ github.run_number }}
+        path: |
+          out/daily_threat_intel_*.md
+          out/daily_threat_intel_*.html
+          out/daily_threat_intel_*.json
+          out/threat_hunt_*.log
+        retention-days: 30  # Keep reports for 30 days
+    
+    - name: Check for findings
+      id: check_findings
+      run: |
+        # Check if any substantive findings were generated
+        if [ -f out/daily_threat_intel_*.json ]; then
+          CLUSTER_COUNT=$(jq '.cluster_count' out/daily_threat_intel_*.json)
+          echo "cluster_count=$CLUSTER_COUNT" >> $GITHUB_OUTPUT
+          
+          if [ "$CLUSTER_COUNT" -gt 0 ]; then
+            echo "✅ Found $CLUSTER_COUNT threat intelligence clusters"
+          else
+            echo "ℹ️ No substantive threat actor activity found"
+          fi
+        fi
+    
+    # Optional: Send notification if findings are detected
+    # Uncomment and configure based on your notification preference
+    
+    # - name: Send Slack notification
+    #   if: steps.check_findings.outputs.cluster_count > 0
+    #   uses: slackapi/slack-github-action@v1
+    #   with:
+    #     payload: |
+    #       {
+    #         "text": "🚨 Threat Intelligence Alert: ${{ steps.check_findings.outputs.cluster_count }} new findings detected"
+    #       }
+    #   env:
+    #     SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+    
+    # - name: Send email notification
+    #   if: steps.check_findings.outputs.cluster_count > 0
+    #   uses: dawidd6/action-send-mail@v3
+    #   with:
+    #     server_address: smtp.gmail.com
+    #     server_port: 465
+    #     username: ${{ secrets.EMAIL_USERNAME }}
+    #     password: ${{ secrets.EMAIL_PASSWORD }}
+    #     subject: Threat Intelligence Alert
+    #     to: security-team@example.com
+    #     from: GitHub Actions
+    #     body: Check artifacts for threat intelligence reports
+    #     attachments: out/daily_threat_intel_*.md
+
+# NOTES:
+# 
+# - Reports are saved as GitHub Actions artifacts (downloadable from Actions tab)
+# - Artifacts are kept for 30 days (configurable)
+# - You can manually trigger runs from the Actions tab
+# - Consider using --min-confidence flag for automated runs to reduce noise
+# - Monitor GitHub Actions usage if on free tier
+# 
+# SECURITY:
+# - Never commit your API key to the repository
+# - Always use GitHub Secrets for sensitive data
+# - Review the security policy in SECURITY.md
+# 
+# CUSTOMIZATION:
+# - Adjust the cron schedule to your needs
+# - Add notification integrations (Slack, email, etc.)
+# - Modify retention-days for artifacts
+# - Add custom post-processing steps
+

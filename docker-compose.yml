@@ -1,0 +1,38 @@
+version: '3.8'
+
+services:
+  threat-hunter:
+    build: .
+    container_name: threat-intelligence-hunter
+    environment:
+      # Load from .env file
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    volumes:
+      # Mount config for easy updates
+      - ./config.yaml:/app/config.yaml:ro
+      # Mount output directory to persist reports
+      - ./out:/app/out
+      # Mount cache directory to persist between runs
+      - ./cache:/app/.cache
+    restart: unless-stopped
+    # Run daily at 8 AM (use cron-like scheduling with external tool)
+    command: python threat_hunting_script_v2.py --verbose
+    networks:
+      - threat-intel-net
+    # Resource limits (adjust based on your needs)
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '1'
+          memory: 1G
+
+networks:
+  threat-intel-net:
+    driver: bridge
+
+
+
+

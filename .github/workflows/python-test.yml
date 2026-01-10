@@ -1,0 +1,48 @@
+name: Python Tests
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.8", "3.9", "3.10", "3.11"]
+
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ matrix.python-version }}
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+    
+    - name: Verify installation
+      run: |
+        python -c "import yaml; import feedparser; import trafilatura; import openai"
+    
+    - name: Test configuration validation
+      run: |
+        python threat_hunting_script_v2.py --dry-run --verbose
+      env:
+        OPENAI_API_KEY: sk-test-key-for-dry-run
+    
+    - name: Check for hardcoded API keys
+      run: |
+        if grep -r "sk-[a-zA-Z0-9]" . --exclude-dir=.git --exclude-dir=venv --exclude="*.yml" --exclude="*.md"; then
+          echo "WARNING: Potential API key found in code!"
+          exit 1
+        fi
+
+
+
+

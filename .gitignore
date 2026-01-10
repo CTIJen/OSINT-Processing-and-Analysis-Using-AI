@@ -1,0 +1,49 @@
+# Environment files
+.env
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+ENV/
+
+# Cache
+.cache/
+*.pkl
+
+# Output files
+out/*.log
+out/*.json
+out/*.md
+out/*.html
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# API keys - double check!
+*api_key*
+*API_KEY*
+
+# Keep out directory structure but ignore contents
+!out/.gitkeep
+
+# Development notes (personal reference)
+DEVELOPMENT.md
+

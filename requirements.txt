@@ -1,0 +1,26 @@
+# Core dependencies for Threat Hunting Script v2
+# Enhanced version with logging, error handling, caching, and concurrent processing
+
+# Environment and configuration
+python-dotenv>=1.0.0
+PyYAML>=6.0.1
+
+# RSS/Feed parsing
+feedparser>=6.0.11
+
+# Web scraping and article extraction
+trafilatura>=1.12.0
+requests>=2.31.0
+
+# Date/time handling
+python-dateutil>=2.8.2
+
+# OpenAI API
+openai>=1.54.0
+
+# Retry logic with exponential backoff
+tenacity>=8.2.3
+
+# Progress bars
+tqdm>=4.66.0
+

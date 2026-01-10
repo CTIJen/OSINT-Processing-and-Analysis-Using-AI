@@ -1,0 +1,1136 @@
+#!/usr/bin/env python3
+"""
+threat_hunting_script_v2.py
+
+Enhanced version with:
+- Proper logging instead of print statements
+- Robust error handling with retry logic
+- Concurrent processing for better performance
+- Caching to avoid redundant requests
+- Progress tracking with tqdm
+- Better configuration validation
+- Command-line options for flexibility
+- Rate limiting for OpenAI API
+- Statistics and metrics tracking
+
+Environment:
+ export OPENAI_API_KEY="..."
+Usage:
+ python threat_hunting_script_v2.py --config config.yaml
+"""
+
+from __future__ import annotations
+from dotenv import load_dotenv
+load_dotenv()
+
+import argparse
+import dataclasses
+import datetime as dt
+import hashlib
+import html
+import json
+import logging
+import os
+import pickle
+import re
+import requests
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import feedparser
+import trafilatura
+import yaml
+from dateutil import parser as date_parser
+from openai import OpenAI
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tqdm import tqdm
+
+
+# ----------------------------
+# Data models
+# ----------------------------
+
+@dataclasses.dataclass
+class FeedItem:
+    feed_name: str
+    title: str
+    link: str
+    published: Optional[dt.datetime]
+    summary: str
+
+    def stable_id(self) -> str:
+        h = hashlib.sha256()
+        h.update((self.link or "").encode("utf-8"))
+        h.update(b"|")
+        h.update((self.title or "").encode("utf-8"))
+        return h.hexdigest()[:16]
+
+
+@dataclasses.dataclass
+class ValidatedStory:
+    # From item
+    id: str
+    feed_name: str
+    title: str
+    link: str
+    published: Optional[str]  # ISO string for portability
+
+    # From model
+    is_substantive: bool
+    actor: Optional[str]
+    why_relevant: Optional[str]
+    ttps: List[str]
+    hunting_guidance: List[str]
+    confidence: float
+
+    # Helpful for analyst review
+    notes: Optional[str] = None
+
+
+@dataclasses.dataclass
+class DedupedStory:
+    cluster_title: str
+    actor: Optional[str]
+    campaign_summary: str
+    ttps: List[str]
+    hunting_guidance: List[str]
+    sources: List[Dict[str, str]]  # title/link/feed/published
+    confidence: float
+
+
+# ----------------------------
+# Configuration Validation
+# ----------------------------
+
+def validate_config(cfg: Dict[str, Any]) -> List[str]:
+    """Validate configuration and return list of errors."""
+    errors = []
+    
+    if not cfg.get("threat_actors"):
+        errors.append("No threat_actors configured")
+    
+    if not cfg.get("feeds"):
+        errors.append("No feeds configured")
+        
+    if not isinstance(cfg.get("window_hours", 24), (int, float)):
+        errors.append("window_hours must be a number")
+        
+    openai_cfg = cfg.get("openai", {})
+    if not openai_cfg.get("model"):
+        errors.append("OpenAI model not specified")
+        
+    for feed in cfg.get("feeds", []):
+        if not feed.get("url"):
+            errors.append(f"Feed missing URL: {feed.get('name', 'unknown')}")
+            
+    return errors
+
+
+# ----------------------------
+# Helpers
+# ----------------------------
+
+def setup_logging(out_dir: str, day: str, verbose: bool = False) -> logging.Logger:
+    """Setup logging with file and console handlers."""
+    log_level = logging.DEBUG if verbose else logging.INFO
+    
+    # Create logger
+    logger = logging.getLogger("threat_hunter")
+    logger.setLevel(log_level)
+    logger.handlers.clear()
+    
+    # File handler
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    log_file = Path(out_dir) / f"threat_hunt_{day}.log"
+    file_handler = logging.FileHandler(log_file)
+    file_handler.setLevel(logging.DEBUG)
+    file_formatter = logging.Formatter(
+        '%(asctime)s - %(levelname)s - %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S'
+    )
+    file_handler.setFormatter(file_formatter)
+    
+    # Console handler
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(log_level)
+    console_formatter = logging.Formatter('%(levelname)s - %(message)s')
+    console_handler.setFormatter(console_formatter)
+    
+    logger.addHandler(file_handler)
+    logger.addHandler(console_handler)
+    
+    return logger
+
+
+def utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def parse_dt_maybe(value: Any) -> Optional[dt.datetime]:
+    if not value:
+        return None
+    try:
+        # feedparser sometimes gives struct_time
+        if hasattr(value, "tm_year"):
+            return dt.datetime(
+                value.tm_year, value.tm_mon, value.tm_mday,
+                value.tm_hour, value.tm_min, value.tm_sec,
+                tzinfo=dt.timezone.utc
+            )
+        # else string
+        d = date_parser.parse(str(value))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=dt.timezone.utc)
+        return d.astimezone(dt.timezone.utc)
+    except Exception:
+        return None
+
+
+def load_config(path: str) -> Dict[str, Any]:
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def norm_lower(s: str) -> str:
+    return (s or "").lower()
+
+
+def contains_any(haystack: str, needles: List[str]) -> bool:
+    hs = norm_lower(haystack)
+    return any(norm_lower(n) in hs for n in needles if n)
+
+
+def starts_with_any(s: str, prefixes: List[str]) -> bool:
+    sl = norm_lower(s)
+    return any(sl.startswith(norm_lower(p)) for p in prefixes if p)
+
+
+def strip_html(text: str) -> str:
+    # Cheap & safe: unescape then remove tags
+    t = html.unescape(text or "")
+    return re.sub(r"<[^>]+>", " ", t).strip()
+
+
+def ensure_dir(path: str) -> None:
+    os.makedirs(path, exist_ok=True)
+
+
+# ----------------------------
+# Caching
+# ----------------------------
+
+def get_cache_path(url: str, cache_dir: str = ".cache") -> Path:
+    """Get cache file path for a URL."""
+    Path(cache_dir).mkdir(exist_ok=True)
+    url_hash = hashlib.sha256(url.encode()).hexdigest()
+    return Path(cache_dir) / f"{url_hash}.pkl"
+
+
+def fetch_article_text_cached(
+    url: str, 
+    timeout_sec: int = 25,
+    cache_hours: int = 24,
+    logger: Optional[logging.Logger] = None
+) -> str:
+    """Fetch article with file-based caching."""
+    cache_path = get_cache_path(url)
+    
+    # Check cache
+    if cache_path.exists():
+        cache_age = dt.datetime.now().timestamp() - cache_path.stat().st_mtime
+        if cache_age < cache_hours * 3600:
+            try:
+                with open(cache_path, 'rb') as f:
+                    if logger:
+                        logger.debug(f"Cache hit for: {url}")
+                    return pickle.load(f)
+            except Exception as e:
+                if logger:
+                    logger.warning(f"Cache read failed: {e}")
+    
+    # Fetch new
+    text = fetch_article_text(url, timeout_sec, logger)
+    
+    # Save to cache
+    if text:
+        try:
+            with open(cache_path, 'wb') as f:
+                pickle.dump(text, f)
+        except Exception as e:
+            if logger:
+                logger.warning(f"Failed to cache article: {e}")
+    
+    return text
+
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(min=1, max=10),
+    retry=retry_if_exception_type(requests.exceptions.RequestException)
+)
+def fetch_article_text(
+    url: str, 
+    timeout_sec: int = 25,
+    logger: Optional[logging.Logger] = None
+) -> str:
+    """Fetch article text with retry logic."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; ThreatIntelHunter/1.0; +https://github.com/CTIJen/OSINT-parsing-for-threat-hunting-using-AI)"
+    }
+    try:
+        r = requests.get(url, headers=headers, timeout=timeout_sec)
+        r.raise_for_status()
+        html_text = r.text
+
+        extracted = trafilatura.extract(html_text, include_comments=False, include_tables=False)
+        return (extracted or "").strip()
+    except requests.exceptions.RequestException as e:
+        if logger:
+            logger.error(f"Failed to fetch article {url}: {e}")
+        raise
+    except Exception as e:
+        if logger:
+            logger.error(f"Unexpected error fetching article {url}: {e}")
+        return ""
+
+
+# ----------------------------
+# OpenAI calls with error handling
+# ----------------------------
+
+def openai_validate_story(
+    client: OpenAI,
+    model: str,
+    max_output_tokens: int,
+    threat_actors: List[str],
+    item: FeedItem,
+    article_text: str,
+    logger: Optional[logging.Logger] = None,
+) -> Optional[ValidatedStory]:
+    """
+    Validate story with proper error handling.
+    Returns None if validation fails.
+    """
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "is_substantive": {"type": "boolean"},
+            "actor": {"type": ["string", "null"], "enum": threat_actors + [None]},
+            "why_relevant": {"type": ["string", "null"]},
+            "ttps": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
+            "hunting_guidance": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "notes": {"type": ["string", "null"]},
+        },
+        "required": ["is_substantive", "actor", "why_relevant", "ttps", "hunting_guidance", "confidence", "notes"],
+    }
+
+    published_iso = item.published.astimezone(dt.timezone.utc).isoformat() if item.published else None
+
+    prompt = f"""
+You are assisting a cyber threat intelligence team triaging daily news for threat hunting.
+
+Task:
+1) Determine whether this article is SUBSTANTIVELY about one of the specified threat actors' activity/campaign/TTPs.
+  - If the actor is only mentioned in passing (e.g., a list of examples), set is_substantive=false.
+2) If substantive, extract key TTPs stated or strongly implied by the article (max 5 bullets).
+3) Provide practical hunting guidance tied to those TTPs (max 5 bullets). Keep it specific, actionable, and SOC-friendly.
+
+Only select actor from this exact list:
+{threat_actors}
+
+Article metadata:
+Title: {item.title}
+Feed: {item.feed_name}
+Link: {item.link}
+Published (if known): {published_iso}
+
+Content (may be partial):
+Summary: {strip_html(item.summary)[:1500]}
+
+Extracted article text:
+{article_text[:12000]}
+""".strip()
+
+    try:
+        resp = client.responses.create(
+            model=model,
+            input=prompt,
+            max_output_tokens=max_output_tokens,
+            text={
+                "format": {
+                    "type": "json_schema",
+                    "name": "validated_story",
+                    "schema": schema,
+                    "strict": True,
+                }
+            },
+        )
+
+        data = json.loads(resp.output_text)
+
+        return ValidatedStory(
+            id=item.stable_id(),
+            feed_name=item.feed_name,
+            title=item.title,
+            link=item.link,
+            published=published_iso,
+            is_substantive=bool(data["is_substantive"]),
+            actor=data["actor"],
+            why_relevant=data["why_relevant"],
+            ttps=list(data["ttps"] or []),
+            hunting_guidance=list(data["hunting_guidance"] or []),
+            confidence=float(data["confidence"]),
+            notes=data["notes"],
+        )
+    
+    except json.JSONDecodeError as e:
+        if logger:
+            logger.error(f"Failed to parse OpenAI response for {item.title}: {e}")
+        return None
+    except Exception as e:
+        if logger:
+            logger.error(f"OpenAI API error for {item.title}: {e}")
+        return None
+
+
+def openai_dedup_stories(
+    client: OpenAI,
+    model: str,
+    max_output_tokens: int,
+    validated: List[ValidatedStory],
+    logger: Optional[logging.Logger] = None,
+) -> List[DedupedStory]:
+    """
+    Deduplicate overlapping coverage of the same campaign.
+    """
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "clusters": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "cluster_title": {"type": "string"},
+                        "actor": {"type": ["string", "null"]},
+                        "campaign_summary": {"type": "string"},
+                        "ttps": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
+                        "hunting_guidance": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
+                        "sources": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": False,
+                                "properties": {
+                                    "title": {"type": "string"},
+                                    "link": {"type": "string"},
+                                    "feed_name": {"type": "string"},
+                                    "published": {"type": ["string", "null"]},
+                                },
+                                "required": ["title", "link", "feed_name", "published"],
+                            },
+                            "maxItems": 10,
+                        },
+                        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                    },
+                    "required": ["cluster_title", "actor", "campaign_summary", "ttps", "hunting_guidance", "sources", "confidence"],
+                },
+            }
+        },
+        "required": ["clusters"],
+    }
+
+    # Provide only what the model needs
+    payload = []
+    for s in validated:
+        payload.append({
+            "id": s.id,
+            "actor": s.actor,
+            "title": s.title,
+            "link": s.link,
+            "feed_name": s.feed_name,
+            "published": s.published,
+            "why_relevant": s.why_relevant,
+            "ttps": s.ttps,
+            "hunting_guidance": s.hunting_guidance,
+        })
+
+    prompt = f"""
+You are deduplicating cybersecurity news validated for threat hunting.
+
+Goal:
+- Merge articles that describe the SAME campaign / incident / technique write-up.
+- Keep SEPARATE clusters for DIFFERENT threat actors, campaigns, or techniques.
+- Each validated story MUST appear in exactly ONE cluster.
+- Prefer keeping multiple sources as citations, but produce ONE consolidated cluster per real-world item.
+- Preserve and merge TTPs and hunting guidance (remove duplicates, keep concise).
+
+CRITICAL RULES:
+1. Every story in the input MUST be included in at least one output cluster.
+2. Do NOT drop or skip any stories from the output.
+3. If stories are about unrelated campaigns or different actors, create separate clusters.
+4. Stories about the same actor but different campaigns should be in separate clusters.
+
+Input contains {len(validated)} validated stories that must all appear in your output:
+{json.dumps(payload, ensure_ascii=False)[:22000]}
+""".strip()
+
+    try:
+        resp = client.responses.create(
+            model=model,
+            input=prompt,
+            max_output_tokens=max_output_tokens,
+            text={
+                "format": {
+                    "type": "json_schema",
+                    "name": "dedup_clusters",
+                    "schema": schema,
+                    "strict": True,
+                }
+            },
+        )
+        data = json.loads(resp.output_text)
+
+        out: List[DedupedStory] = []
+        for c in data["clusters"]:
+            out.append(DedupedStory(
+                cluster_title=c["cluster_title"],
+                actor=c["actor"],
+                campaign_summary=c["campaign_summary"],
+                ttps=list(c["ttps"] or []),
+                hunting_guidance=list(c["hunting_guidance"] or []),
+                sources=list(c["sources"] or []),
+                confidence=float(c["confidence"]),
+            ))
+        
+        # Validate we didn't lose stories during deduplication
+        if out:
+            source_count = sum(len(cluster.sources) for cluster in out)
+            if source_count < len(validated):
+                if logger:
+                    logger.warning(
+                        f"Deduplication returned fewer sources than input: "
+                        f"Started with {len(validated)} validated stories, "
+                        f"got {source_count} sources across {len(out)} clusters. "
+                        f"Missing stories will be recovered in main()."
+                    )
+        
+        return out
+    
+    except Exception as e:
+        if logger:
+            logger.error(f"Failed to deduplicate stories: {e}")
+        return []
+
+
+# ----------------------------
+# RSS ingest + filtering
+# ----------------------------
+
+def should_drop_item(
+    item: FeedItem,
+    global_prefilter: Dict[str, Any],
+    feed_rules: Dict[str, Any],
+) -> bool:
+    title = item.title or ""
+    link = item.link or ""
+
+    # Global rules
+    if starts_with_any(title, global_prefilter.get("drop_title_prefixes", []) or []):
+        return True
+    if contains_any(title, global_prefilter.get("drop_title_contains", []) or []):
+        return True
+
+    # Feed-specific rules
+    if starts_with_any(title, feed_rules.get("drop_if_title_starts_with", []) or []):
+        return True
+    if contains_any(title, feed_rules.get("drop_if_title_contains", []) or []):
+        return True
+    if contains_any(link, feed_rules.get("drop_if_link_contains", []) or []):
+        return True
+
+    return False
+
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(min=1, max=10),
+    retry=retry_if_exception_type(requests.exceptions.RequestException)
+)
+def load_feed_items(
+    feed_name: str, 
+    url: str,
+    logger: Optional[logging.Logger] = None
+) -> List[FeedItem]:
+    """Load feed items with retry logic."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; ThreatIntelHunter/1.0; +https://github.com/CTIJen/OSINT-parsing-for-threat-hunting-using-AI)"
+    }
+    try:
+        r = requests.get(url, headers=headers, timeout=25)
+        r.raise_for_status()
+
+        parsed = feedparser.parse(r.content)
+        items: List[FeedItem] = []
+
+        for e in parsed.entries or []:
+            title = getattr(e, "title", "") or ""
+            link = getattr(e, "link", "") or ""
+            summary = getattr(e, "summary", "") or getattr(e, "description", "") or ""
+
+            published = None
+            for key in ("published", "updated", "pubDate", "date"):
+                if hasattr(e, key):
+                    published = parse_dt_maybe(getattr(e, key))
+                    if published:
+                        break
+            if not published:
+                for key in ("published_parsed", "updated_parsed"):
+                    if hasattr(e, key):
+                        published = parse_dt_maybe(getattr(e, key))
+                        if published:
+                            break
+
+            items.append(FeedItem(
+                feed_name=feed_name,
+                title=title,
+                link=link,
+                published=published,
+                summary=summary,
+            ))
+
+        if logger:
+            logger.info(f"Loaded {len(items)} items from {feed_name}")
+        return items
+    
+    except requests.exceptions.RequestException as e:
+        if logger:
+            logger.error(f"Failed to fetch feed {feed_name}: {e}")
+        raise
+    except Exception as e:
+        if logger:
+            logger.error(f"Unexpected error parsing feed {feed_name}: {e}")
+        return []
+
+
+def within_window(published: Optional[dt.datetime], window_hours: int, now: dt.datetime) -> bool:
+    if not published:
+        return True
+    return published >= (now - dt.timedelta(hours=window_hours))
+
+
+def actor_mentioned(item: FeedItem, article_text: str, actors: List[str]) -> Optional[str]:
+    blob = " ".join([
+        item.title or "",
+        strip_html(item.summary or ""),
+        article_text or "",
+    ]).lower()
+
+    for a in actors:
+        if a.lower() in blob:
+            return a
+    return None
+
+
+# ----------------------------
+# Concurrent Processing
+# ----------------------------
+
+def process_item(
+    item: FeedItem,
+    threat_actors: List[str],
+    must_also: List[str],
+    client: OpenAI,
+    model: str,
+    max_output_tokens: int,
+    logger: Optional[logging.Logger],
+    use_cache: bool = True
+) -> Optional[ValidatedStory]:
+    """Process a single item (fetch text, validate with OpenAI)."""
+    try:
+        # Fetch article text (with caching)
+        if use_cache:
+            text = fetch_article_text_cached(item.link, logger=logger)
+        else:
+            text = fetch_article_text(item.link, logger=logger)
+        
+        if not text:
+            logger.debug(f"Empty extracted text: {item.feed_name} | {item.title} | {item.link}")
+            return None
+        
+        # Check actor mention
+        actor = actor_mentioned(item, text, threat_actors)
+        if not actor:
+            logger.debug(f"No actor hit: {item.feed_name} | {item.title}")
+            return None
+        
+        # Check must_also keywords if configured
+        if must_also:
+            blob = " ".join([item.title, strip_html(item.summary), text]).lower()
+            if not any(k.lower() in blob for k in must_also):
+                logger.debug(f"Missing required keywords: {item.title}")
+                return None
+        
+        # OpenAI validation
+        story = openai_validate_story(
+            client=client,
+            model=model,
+            max_output_tokens=max_output_tokens,
+            threat_actors=threat_actors,
+            item=item,
+            article_text=text,
+            logger=logger,
+        )
+        
+        if story and story.is_substantive:
+            logger.info(f"Validated: {item.title} (Actor: {story.actor})")
+            return story
+        
+        return None
+    
+    except Exception as e:
+        logger.error(f"Error processing item {item.title}: {e}")
+        return None
+
+
+def process_candidates_concurrent(
+    candidate_items: List[FeedItem],
+    threat_actors: List[str],
+    must_also: List[str],
+    client: OpenAI,
+    model: str,
+    max_output_tokens: int,
+    logger: logging.Logger,
+    max_workers: int = 5,
+    use_cache: bool = True,
+) -> List[ValidatedStory]:
+    """Process candidates concurrently with progress tracking."""
+    validated: List[ValidatedStory] = []
+    
+    logger.info(f"Processing {len(candidate_items)} candidate items with {max_workers} workers")
+    
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        # Submit all tasks
+        future_to_item = {
+            executor.submit(
+                process_item,
+                item,
+                threat_actors,
+                must_also,
+                client,
+                model,
+                max_output_tokens,
+                logger,
+                use_cache
+            ): item
+            for item in candidate_items
+        }
+        
+        # Process results with progress bar
+        with tqdm(total=len(candidate_items), desc="Validating articles") as pbar:
+            for future in as_completed(future_to_item):
+                try:
+                    story = future.result()
+                    if story:
+                        validated.append(story)
+                except Exception as e:
+                    item = future_to_item[future]
+                    logger.error(f"Error processing {item.title}: {e}")
+                finally:
+                    pbar.update(1)
+    
+    return validated
+
+
+# ----------------------------
+# Output formatting
+# ----------------------------
+
+def render_markdown(org: str, day: str, clusters: List[DedupedStory]) -> str:
+    lines = []
+    lines.append(f"# Daily Threat Intel Findings — {day}")
+    lines.append("")
+    lines.append(f"Org: **{org}**")
+    lines.append("Human review recommended before sharing to threat hunting.")
+    lines.append("")
+    if not clusters:
+        lines.append("_No substantive threat-actor articles found in the last window._")
+        return "\n".join(lines)
+
+    for i, c in enumerate(clusters, 1):
+        # Add warning indicator for low confidence
+        warning_flag = " ⚠️" if c.confidence < 0.7 else ""
+        lines.append(f"## {i}. {c.cluster_title}{warning_flag}")
+        lines.append("")
+        
+        # Format confidence with warning if low
+        confidence_display = f"{c.confidence:.2f}"
+        if c.confidence < 0.7:
+            confidence_display = f"**{confidence_display} ⚠️ LOW - Requires manual review**"
+        lines.append(f"- **Actor:** {c.actor or 'Unspecified'}")
+        lines.append(f"- **Confidence:** {confidence_display}")
+        lines.append("")
+        lines.append("**Campaign summary**")
+        lines.append("")
+        lines.append(c.campaign_summary.strip())
+        lines.append("")
+        if c.ttps:
+            lines.append("**TTPs (high level)**")
+            for t in c.ttps:
+                lines.append(f"- {t}")
+            lines.append("")
+        if c.hunting_guidance:
+            lines.append("**Hunting guidance**")
+            for h in c.hunting_guidance:
+                lines.append(f"- {h}")
+            lines.append("")
+        lines.append("**Sources**")
+        for s in c.sources:
+            pub = s.get("published") or ""
+            lines.append(f"- [{s['title']}]({s['link']}) — {s['feed_name']}" + (f" ({pub})" if pub else ""))
+        lines.append("")
+
+    return "\n".join(lines).strip() + "\n"
+
+
+def render_html_from_markdown(md: str) -> str:
+    # Minimal "nice email" HTML without extra deps
+    safe = html.escape(md)
+    safe = safe.replace("\n\n", "</p><p>").replace("\n", "<br/>")
+    return f"""<!doctype html>
+<html>
+<head>
+ <meta charset="utf-8"/>
+ <title>Daily Threat Intel Findings</title>
+</head>
+<body style="font-family: Arial, sans-serif; line-height: 1.4;">
+ <p>{safe}</p>
+</body>
+</html>
+"""
+
+
+def generate_summary_stats(
+    candidate_items: List[FeedItem],
+    validated: List[ValidatedStory],
+    clusters: List[DedupedStory],
+    processing_time: float,
+) -> Dict[str, Any]:
+    """Generate processing statistics."""
+    return {
+        "total_items_fetched": len(candidate_items),
+        "items_validated": len(validated),
+        "substantive_stories": len([v for v in validated if v.is_substantive]),
+        "final_clusters": len(clusters),
+        "actors_found": list(set(c.actor for c in clusters if c.actor)),
+        "feeds_processed": len(set(item.feed_name for item in candidate_items)),
+        "processing_time_seconds": round(processing_time, 2),
+    }
+
+
+# ----------------------------
+# Helper Functions
+# ----------------------------
+
+def create_individual_cluster(story: ValidatedStory) -> DedupedStory:
+    """Create a cluster from a single validated story."""
+    return DedupedStory(
+        cluster_title=story.title,
+        actor=story.actor,
+        campaign_summary=story.why_relevant or "Individual story requiring review.",
+        ttps=story.ttps,
+        hunting_guidance=story.hunting_guidance,
+        sources=[{
+            "title": story.title,
+            "link": story.link,
+            "feed_name": story.feed_name,
+            "published": story.published,
+        }],
+        confidence=story.confidence,
+    )
+
+
+# ----------------------------
+# Main
+# ----------------------------
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Enhanced Threat Hunting Script with concurrent processing and caching"
+    )
+    ap.add_argument(
+        "--config",
+        default="config.yaml",
+        help="Path to config.yaml (default: ./config.yaml)"
+    )
+    ap.add_argument(
+        "--verbose", "-v",
+        action="store_true",
+        help="Verbose logging"
+    )
+    ap.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run without calling OpenAI (for testing)"
+    )
+    ap.add_argument(
+        "--max-items",
+        type=int,
+        help="Limit number of items to process (for testing)"
+    )
+    ap.add_argument(
+        "--max-workers",
+        type=int,
+        default=5,
+        help="Number of concurrent workers (default: 5)"
+    )
+    ap.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Disable article caching"
+    )
+    ap.add_argument(
+        "--flag-low-confidence",
+        type=float,
+        default=0.7,
+        help="Flag stories below this confidence score for review (default: 0.7)"
+    )
+
+    args = ap.parse_args()
+    start_time = time.time()
+
+    # Load configuration
+    try:
+        cfg = load_config(args.config)
+    except Exception as e:
+        print(f"Error loading config: {e}", file=sys.stderr)
+        return 2
+
+    # Validate configuration
+    errors = validate_config(cfg)
+    if errors:
+        print("Configuration errors:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 2
+
+    # Extract config values
+    org = cfg.get("project", {}).get("org_name", "Org")
+    window_hours = int(cfg.get("window_hours", 24))
+    threat_actors = list(cfg.get("threat_actors", []) or [])
+    feeds = list(cfg.get("feeds", []) or [])
+    global_prefilter = cfg.get("prefilter", {}) or {}
+    must_also = list(cfg.get("must_also_contain_any", []) or [])
+
+    out_dir = cfg.get("output", {}).get("out_dir", "./out")
+    prefix = cfg.get("output", {}).get("file_prefix", "daily_threat_intel")
+
+    model = cfg.get("openai", {}).get("model", "gpt-4.1-mini")
+    max_output_tokens = int(cfg.get("openai", {}).get("max_output_tokens", 5000))
+
+    # Setup logging
+    now = utcnow()
+    day = now.date().isoformat()
+    ensure_dir(out_dir)
+    logger = setup_logging(out_dir, day, args.verbose)
+
+    logger.info("=" * 60)
+    logger.info("Threat Hunting Script v2 - Starting")
+    logger.info("=" * 60)
+    logger.info(f"Organization: {org}")
+    logger.info(f"Window: {window_hours} hours")
+    logger.info(f"Threat actors: {len(threat_actors)}")
+    logger.info(f"Feeds: {len(feeds)}")
+    logger.info(f"Concurrent workers: {args.max_workers}")
+    logger.info(f"Cache enabled: {not args.no_cache}")
+    logger.info(f"Low confidence threshold: {args.flag_low_confidence}")
+
+    # Check API key
+    if not args.dry_run:
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            logger.error("Missing OPENAI_API_KEY env var")
+            return 2
+        client = OpenAI()
+    else:
+        logger.info("DRY RUN MODE - OpenAI calls disabled")
+        client = None
+
+    # 1) Pull & prefilter feed items within window
+    logger.info("Fetching feeds...")
+    candidate_items: List[FeedItem] = []
+    
+    for f in tqdm(feeds, desc="Loading feeds"):
+        name = f.get("name", f.get("url", "feed"))
+        url = f["url"]
+        
+        try:
+            feed_items = load_feed_items(name, url, logger)
+
+            for item in feed_items:
+                if not within_window(item.published, window_hours, now):
+                    continue
+                if should_drop_item(item, global_prefilter, f):
+                    continue
+                candidate_items.append(item)
+        except Exception as e:
+            logger.error(f"Failed to load feed {name}: {e}")
+            continue
+
+    logger.info(f"Found {len(candidate_items)} candidate items after filtering")
+
+    # Apply max items limit if specified
+    if args.max_items:
+        candidate_items = candidate_items[:args.max_items]
+        logger.info(f"Limited to {len(candidate_items)} items for testing")
+
+    if not candidate_items:
+        logger.warning("No candidate items found")
+        validated = []
+        clusters = []
+    elif args.dry_run:
+        logger.info("Skipping validation (dry run)")
+        validated = []
+        clusters = []
+    else:
+        # 2) Process candidates concurrently
+        validated = process_candidates_concurrent(
+            candidate_items=candidate_items,
+            threat_actors=threat_actors,
+            must_also=must_also,
+            client=client,
+            model=model,
+            max_output_tokens=max_output_tokens,
+            logger=logger,
+            max_workers=args.max_workers,
+            use_cache=not args.no_cache,
+        )
+
+        logger.info(f"Validated {len(validated)} substantive stories")
+
+        # Flag low confidence stories for review
+        low_confidence_count = 0
+        for story in validated:
+            if story.confidence < args.flag_low_confidence:
+                low_confidence_count += 1
+                warning_msg = f"⚠️ Low confidence ({story.confidence:.2f}) - Requires manual review"
+                story.notes = warning_msg if not story.notes else f"{story.notes}. {warning_msg}"
+                logger.warning(f"Low confidence story: {story.title} ({story.confidence:.2f})")
+        
+        if low_confidence_count > 0:
+            logger.info(f"Flagged {low_confidence_count} stories with confidence below {args.flag_low_confidence}")
+
+        # 3) Dedup clusters
+        clusters: List[DedupedStory] = []
+        if validated:
+            # Skip dedup if we only have 1-2 stories (unlikely to be duplicates)
+            if len(validated) <= 2:
+                logger.info(f"Only {len(validated)} stories - creating individual clusters without deduplication")
+                clusters = [
+                    DedupedStory(
+                        cluster_title=story.title,
+                        actor=story.actor,
+                        campaign_summary=story.why_relevant or "Individual story - no deduplication needed",
+                        ttps=story.ttps,
+                        hunting_guidance=story.hunting_guidance,
+                        sources=[{
+                            "title": story.title,
+                            "link": story.link,
+                            "feed_name": story.feed_name,
+                            "published": story.published or ""
+                        }],
+                        confidence=story.confidence
+                    )
+                    for story in validated
+                ]
+            else:
+                logger.info("Deduplicating stories...")
+                clusters = openai_dedup_stories(
+                    client=client,
+                    model=model,
+                    max_output_tokens=max_output_tokens,
+                    validated=validated,
+                    logger=logger,
+                )
+                logger.info(f"Created {len(clusters)} deduplicated clusters")
+                
+                # Validate we didn't lose any stories
+                clustered_ids = set()
+                for cluster in clusters:
+                    for source in cluster.sources:
+                        # Match by link
+                        matching = [v for v in validated if v.link == source['link']]
+                        if matching:
+                            clustered_ids.add(matching[0].id)
+                
+                # Find missing stories
+                missing_stories = [v for v in validated if v.id not in clustered_ids]
+                
+                if missing_stories:
+                    logger.warning(f"Found {len(missing_stories)} stories missing from clusters after deduplication")
+                    # Create individual clusters for missing stories
+                    for story in missing_stories:
+                        logger.info(f"Creating individual cluster for missing story: {story.title}")
+                        clusters.append(create_individual_cluster(story))
+                    logger.info(f"Total clusters after recovery: {len(clusters)}")
+
+    # 4) Generate statistics
+    processing_time = time.time() - start_time
+    stats = generate_summary_stats(candidate_items, validated, clusters, processing_time)
+
+    logger.info("=" * 60)
+    logger.info("Processing Summary:")
+    logger.info(f"  Total items: {stats['total_items_fetched']}")
+    logger.info(f"  Validated stories: {stats['items_validated']}")
+    logger.info(f"  Final clusters: {stats['final_clusters']}")
+    logger.info(f"  Actors found: {', '.join(stats['actors_found']) if stats['actors_found'] else 'None'}")
+    logger.info(f"  Processing time: {stats['processing_time_seconds']}s")
+    logger.info("=" * 60)
+
+    # 5) Output files for analyst review
+    md = render_markdown(org=org, day=day, clusters=clusters)
+    html_doc = render_html_from_markdown(md)
+
+    md_path = os.path.join(out_dir, f"{prefix}_{day}.md")
+    html_path = os.path.join(out_dir, f"{prefix}_{day}.html")
+    json_path = os.path.join(out_dir, f"{prefix}_{day}.json")
+
+    with open(md_path, "w", encoding="utf-8") as f:
+        f.write(md)
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(html_doc)
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "generated_at": now.isoformat(),
+                "window_hours": window_hours,
+                "validated_count": len(validated),
+                "cluster_count": len(clusters),
+                "clusters": [dataclasses.asdict(c) for c in clusters],
+                "validated_stories_raw": [dataclasses.asdict(v) for v in validated],
+                "stats": stats,
+            },
+            f,
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    logger.info(f"Output files written:")
+    logger.info(f"  - {md_path}")
+    logger.info(f"  - {html_path}")
+    logger.info(f"  - {json_path}")
+    logger.info("Complete!")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
