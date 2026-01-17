@@ -36,6 +36,7 @@ import re
 import requests
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -60,6 +61,7 @@ class FeedItem:
     link: str
     published: Optional[dt.datetime]
     summary: str
+    full_text_included: bool = False  # If True, summary contains full article text
 
     def stable_id(self) -> str:
         h = hashlib.sha256()
@@ -198,6 +200,27 @@ def norm_lower(s: str) -> str:
     return (s or "").lower()
 
 
+def get_by_path(data: Any, path: str) -> Any:
+    """Fetch a nested value by dotted path (e.g., "items.0.title")."""
+    if not path:
+        return None
+    cur: Any = data
+    for part in path.split("."):
+        if isinstance(cur, list):
+            try:
+                idx = int(part)
+            except ValueError:
+                return None
+            if idx < 0 or idx >= len(cur):
+                return None
+            cur = cur[idx]
+        elif isinstance(cur, dict):
+            cur = cur.get(part)
+        else:
+            return None
+    return cur
+
+
 def contains_any(haystack: str, needles: List[str]) -> bool:
     hs = norm_lower(haystack)
     return any(norm_lower(n) in hs for n in needles if n)
@@ -233,7 +256,8 @@ def fetch_article_text_cached(
     url: str, 
     timeout_sec: int = 25,
     cache_hours: int = 24,
-    logger: Optional[logging.Logger] = None
+    logger: Optional[logging.Logger] = None,
+    headers_extra: Optional[Dict[str, str]] = None
 ) -> str:
     """Fetch article with file-based caching."""
     cache_path = get_cache_path(url)
@@ -252,7 +276,7 @@ def fetch_article_text_cached(
                     logger.warning(f"Cache read failed: {e}")
     
     # Fetch new
-    text = fetch_article_text(url, timeout_sec, logger)
+    text = fetch_article_text(url, timeout_sec, logger, headers_extra)
     
     # Save to cache
     if text:
@@ -274,12 +298,15 @@ def fetch_article_text_cached(
 def fetch_article_text(
     url: str, 
     timeout_sec: int = 25,
-    logger: Optional[logging.Logger] = None
+    logger: Optional[logging.Logger] = None,
+    headers_extra: Optional[Dict[str, str]] = None
 ) -> str:
     """Fetch article text with retry logic."""
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; ThreatIntelHunter/1.0; +https://github.com/CTIJen/OSINT-parsing-for-threat-hunting-using-AI)"
     }
+    if headers_extra:
+        headers.update(headers_extra)
     try:
         r = requests.get(url, headers=headers, timeout=timeout_sec)
         r.raise_for_status()
@@ -567,15 +594,54 @@ def should_drop_item(
 def load_feed_items(
     feed_name: str, 
     url: str,
-    logger: Optional[logging.Logger] = None
+    logger: Optional[logging.Logger] = None,
+    headers_extra: Optional[Dict[str, str]] = None,
+    feed_cfg: Optional[Dict[str, Any]] = None
 ) -> List[FeedItem]:
     """Load feed items with retry logic."""
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; ThreatIntelHunter/1.0; +https://github.com/CTIJen/OSINT-parsing-for-threat-hunting-using-AI)"
     }
+    if headers_extra:
+        headers.update(headers_extra)
     try:
         r = requests.get(url, headers=headers, timeout=25)
         r.raise_for_status()
+
+        feed_type = (feed_cfg or {}).get("feed_type", "rss").lower()
+        if feed_type == "json":
+            data = r.json()
+            items_path = (feed_cfg or {}).get("json_items_path", "items")
+            items_raw = get_by_path(data, items_path) or []
+            if not isinstance(items_raw, list):
+                if logger:
+                    logger.error(f"JSON items path did not resolve to list: {feed_name}")
+                return []
+
+            title_path = (feed_cfg or {}).get("json_title_path", "title")
+            link_path = (feed_cfg or {}).get("json_link_path", "link")
+            summary_path = (feed_cfg or {}).get("json_summary_path", "summary")
+            published_path = (feed_cfg or {}).get("json_published_path", "published")
+
+            items: List[FeedItem] = []
+            for e in items_raw:
+                title = get_by_path(e, title_path) or ""
+                link = get_by_path(e, link_path) or ""
+                summary = get_by_path(e, summary_path) or ""
+                published = parse_dt_maybe(get_by_path(e, published_path))
+
+                items.append(FeedItem(
+                    feed_name=feed_name,
+                    title=str(title or ""),
+                    link=str(link or ""),
+                    published=published,
+                    summary=str(summary or ""),
+                    full_text_included=True,  # JSON feeds have full text in summary
+                ))
+
+            if logger:
+                logger.info(f"Loaded {len(items)} items from {feed_name}")
+            return items
 
         parsed = feedparser.parse(r.content)
         items: List[FeedItem] = []
@@ -651,15 +717,20 @@ def process_item(
     model: str,
     max_output_tokens: int,
     logger: Optional[logging.Logger],
-    use_cache: bool = True
+    use_cache: bool = True,
+    headers_extra: Optional[Dict[str, str]] = None
 ) -> Optional[ValidatedStory]:
     """Process a single item (fetch text, validate with OpenAI)."""
     try:
-        # Fetch article text (with caching)
-        if use_cache:
-            text = fetch_article_text_cached(item.link, logger=logger)
+        # Fetch article text (with caching) or use summary if already included
+        if item.full_text_included:
+            text = item.summary  # JSON feeds have full text in summary
+            if logger:
+                logger.debug(f"Using embedded text for: {item.feed_name} | {item.title}")
+        elif use_cache:
+            text = fetch_article_text_cached(item.link, logger=logger, headers_extra=headers_extra)
         else:
-            text = fetch_article_text(item.link, logger=logger)
+            text = fetch_article_text(item.link, logger=logger, headers_extra=headers_extra)
         
         if not text:
             logger.debug(f"Empty extracted text: {item.feed_name} | {item.title} | {item.link}")
@@ -710,6 +781,7 @@ def process_candidates_concurrent(
     logger: logging.Logger,
     max_workers: int = 5,
     use_cache: bool = True,
+    feed_headers_by_name: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> List[ValidatedStory]:
     """Process candidates concurrently with progress tracking."""
     validated: List[ValidatedStory] = []
@@ -728,7 +800,8 @@ def process_candidates_concurrent(
                 model,
                 max_output_tokens,
                 logger,
-                use_cache
+                use_cache,
+                (feed_headers_by_name or {}).get(item.feed_name)
             ): item
             for item in candidate_items
         }
@@ -966,13 +1039,28 @@ def main() -> int:
     # 1) Pull & prefilter feed items within window
     logger.info("Fetching feeds...")
     candidate_items: List[FeedItem] = []
+    feed_headers_by_name: Dict[str, Dict[str, str]] = {}
     
     for f in tqdm(feeds, desc="Loading feeds"):
         name = f.get("name", f.get("url", "feed"))
         url = f["url"]
         
         try:
-            feed_items = load_feed_items(name, url, logger)
+            headers_extra: Dict[str, str] = {}
+            auth_header = f.get("auth_header")
+            auth_env_var = f.get("auth_env_var")
+            auth_scheme = f.get("auth_scheme")
+            if auth_header and auth_env_var:
+                key = os.getenv(auth_env_var)
+                if key:
+                    headers_extra[auth_header] = (
+                        f"{auth_scheme} {key}".strip() if auth_scheme else key
+                    )
+                else:
+                    logger.error(f"Missing {auth_env_var} for feed {name}")
+
+            feed_headers_by_name[name] = headers_extra
+            feed_items = load_feed_items(name, url, logger, headers_extra, f)
 
             for item in feed_items:
                 if not within_window(item.published, window_hours, now):
@@ -985,6 +1073,13 @@ def main() -> int:
             continue
 
     logger.info(f"Found {len(candidate_items)} candidate items after filtering")
+    
+    # Log breakdown by feed
+    if candidate_items:
+        feed_counts = Counter(item.feed_name for item in candidate_items)
+        logger.info("Candidate breakdown by feed:")
+        for feed_name, count in feed_counts.most_common():
+            logger.info(f"  - {feed_name}: {count} items")
 
     # Apply max items limit if specified
     if args.max_items:
@@ -1011,6 +1106,7 @@ def main() -> int:
             logger=logger,
             max_workers=args.max_workers,
             use_cache=not args.no_cache,
+            feed_headers_by_name=feed_headers_by_name,
         )
 
         logger.info(f"Validated {len(validated)} substantive stories")
