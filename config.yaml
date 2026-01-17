@@ -44,6 +44,26 @@ feeds:
    url: "https://securelist.com/feed/"
    # Full article scraping works well
  
+# Example: private feed with API key in header (optional)
+# - name: "My Private Feed"
+#   url: "https://api.example.com/rss"
+#   auth_header: "Authorization"
+#   auth_env_var: "MY_FEED_API_KEY"
+#   auth_scheme: "Bearer"   # optional
+
+# Example: JSON feed with authentication (optional)
+# - name: "My JSON Feed"
+#   url: "https://api.example.com/feed.json"
+#   feed_type: "json"
+#   auth_header: "Authorization"
+#   auth_env_var: "MY_JSON_FEED_API_KEY"
+#   auth_scheme: "Bearer"   # or "Basic"
+#   json_items_path: "items"
+#   json_title_path: "title"
+#   json_link_path: "url"
+#   json_summary_path: "description"
+#   json_published_path: "published_at"
+
  # Additional recommended feeds (scraping-friendly):
  # - name: "Bleeping Computer"
  #   url: "https://www.bleepingcomputer.com/feed/"
