@@ -41,7 +41,7 @@ test_*.py
 # Other
 .github/
 docs/
-
-
+out
+myenv/
 
 
