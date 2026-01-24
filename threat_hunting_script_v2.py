@@ -48,6 +48,14 @@ from dateutil import parser as date_parser
 from openai import OpenAI
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 from tqdm import tqdm
+import uuid
+
+# STIX 2.1 support
+try:
+    from stix2 import Bundle, ThreatActor, AttackPattern, Report, Relationship, ExternalReference
+    STIX_AVAILABLE = True
+except ImportError:
+    STIX_AVAILABLE = False
 
 
 # ----------------------------
@@ -890,6 +898,145 @@ def render_html_from_markdown(md: str) -> str:
 """
 
 
+def generate_stix_bundle(
+    clusters: List[DedupedStory],
+    generated_at: str,
+    org: str,
+    logger: Optional[logging.Logger] = None,
+) -> Optional[str]:
+    """
+    Convert threat intel clusters to STIX 2.1 bundle.
+    
+    Creates the following STIX objects:
+    - ThreatActor for each unique actor
+    - AttackPattern for each TTP
+    - Report for each cluster
+    - Relationship objects linking actors to TTPs
+    
+    Returns serialized STIX bundle JSON, or None if stix2 is not available.
+    """
+    if not STIX_AVAILABLE:
+        if logger:
+            logger.warning("stix2 library not installed. Skipping STIX output. Install with: pip install stix2")
+        return None
+    
+    if not clusters:
+        if logger:
+            logger.info("No clusters to convert to STIX format")
+        return None
+    
+    stix_objects = []
+    actor_cache = {}  # Cache actors to avoid duplicates
+    ttp_cache = {}    # Cache TTPs to avoid duplicates
+    
+    # Namespace for deterministic UUIDs (using org name for consistency)
+    namespace = uuid.uuid5(uuid.NAMESPACE_DNS, f"threat-intel.{org.lower().replace(' ', '-')}")
+    
+    for cluster in clusters:
+        cluster_refs = []  # Track objects for this cluster's report
+        
+        # Create or retrieve ThreatActor
+        actor_name = cluster.actor or "Unknown"
+        if actor_name not in actor_cache:
+            actor_uuid = uuid.uuid5(namespace, f"threat-actor-{actor_name}")
+            
+            # Build external references from sources
+            ext_refs = []
+            for src in cluster.sources:
+                ext_refs.append(ExternalReference(
+                    source_name=src.get("feed_name", "Unknown"),
+                    url=src.get("link", ""),
+                    description=src.get("title", "")
+                ))
+            
+            threat_actor = ThreatActor(
+                id=f"threat-actor--{actor_uuid}",
+                name=actor_name,
+                confidence=int(cluster.confidence * 100),
+                description=f"Threat actor identified in automated threat intelligence gathering.",
+                external_references=ext_refs if ext_refs else None,
+                allow_custom=True
+            )
+            actor_cache[actor_name] = threat_actor
+            stix_objects.append(threat_actor)
+        
+        actor_obj = actor_cache[actor_name]
+        cluster_refs.append(actor_obj.id)
+        
+        # Create AttackPatterns for each TTP
+        for ttp in cluster.ttps:
+            if ttp not in ttp_cache:
+                ttp_uuid = uuid.uuid5(namespace, f"attack-pattern-{ttp}")
+                
+                # Truncate name if too long (STIX best practice)
+                ttp_name = ttp[:250] if len(ttp) > 250 else ttp
+                
+                attack_pattern = AttackPattern(
+                    id=f"attack-pattern--{ttp_uuid}",
+                    name=ttp_name,
+                    description=ttp,
+                    allow_custom=True
+                )
+                ttp_cache[ttp] = attack_pattern
+                stix_objects.append(attack_pattern)
+            
+            ttp_obj = ttp_cache[ttp]
+            cluster_refs.append(ttp_obj.id)
+            
+            # Create relationship: actor "uses" attack-pattern
+            rel_uuid = uuid.uuid5(namespace, f"relationship-{actor_obj.id}-uses-{ttp_obj.id}")
+            relationship = Relationship(
+                id=f"relationship--{rel_uuid}",
+                source_ref=actor_obj.id,
+                relationship_type="uses",
+                target_ref=ttp_obj.id,
+                description=f"{actor_name} uses this technique",
+                allow_custom=True
+            )
+            stix_objects.append(relationship)
+            cluster_refs.append(relationship.id)
+        
+        # Create Report for the cluster
+        report_uuid = uuid.uuid5(namespace, f"report-{cluster.cluster_title}")
+        
+        # Build external references for the report
+        report_ext_refs = []
+        for src in cluster.sources:
+            report_ext_refs.append(ExternalReference(
+                source_name=src.get("feed_name", "Unknown"),
+                url=src.get("link", ""),
+                description=src.get("title", "")
+            ))
+        
+        # Parse the generated_at timestamp
+        try:
+            published_dt = dt.datetime.fromisoformat(generated_at.replace('Z', '+00:00'))
+        except (ValueError, AttributeError):
+            published_dt = dt.datetime.now(dt.timezone.utc)
+        
+        report = Report(
+            id=f"report--{report_uuid}",
+            name=cluster.cluster_title,
+            description=cluster.campaign_summary,
+            published=published_dt,
+            object_refs=cluster_refs,
+            external_references=report_ext_refs if report_ext_refs else None,
+            confidence=int(cluster.confidence * 100),
+            allow_custom=True
+        )
+        stix_objects.append(report)
+    
+    # Create and serialize the bundle
+    bundle = Bundle(objects=stix_objects, allow_custom=True)
+    
+    if logger:
+        logger.info(f"Generated STIX bundle with {len(stix_objects)} objects "
+                   f"({len(actor_cache)} actors, {len(ttp_cache)} attack patterns, "
+                   f"{len(clusters)} reports)")
+    
+    return bundle.serialize(pretty=True)
+
+
 def generate_summary_stats(
     candidate_items: List[FeedItem],
     validated: List[ValidatedStory],
@@ -1197,6 +1344,7 @@ def main() -> int:
     md_path = os.path.join(out_dir, f"{prefix}_{day}.md")
     html_path = os.path.join(out_dir, f"{prefix}_{day}.html")
     json_path = os.path.join(out_dir, f"{prefix}_{day}.json")
+    stix_path = os.path.join(out_dir, f"{prefix}_{day}.stix.json")
 
     with open(md_path, "w", encoding="utf-8") as f:
         f.write(md)
@@ -1217,11 +1365,24 @@ def main() -> int:
             indent=2,
             ensure_ascii=False,
         )
+    
+    # Generate STIX 2.1 bundle
+    stix_bundle = generate_stix_bundle(
+        clusters=clusters,
+        generated_at=now.isoformat(),
+        org=org,
+        logger=logger,
+    )
+    if stix_bundle:
+        with open(stix_path, "w", encoding="utf-8") as f:
+            f.write(stix_bundle)
 
     logger.info(f"Output files written:")
     logger.info(f"  - {md_path}")
     logger.info(f"  - {html_path}")
     logger.info(f"  - {json_path}")
+    if stix_bundle:
+        logger.info(f"  - {stix_path}")
     logger.info("Complete!")
 
     return 0

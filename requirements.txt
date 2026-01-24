@@ -24,3 +24,5 @@ tenacity>=8.2.3
 # Progress bars
 tqdm>=4.66.0
 
+# STIX 2.1 threat intelligence format
+stix2>=3.0.1
