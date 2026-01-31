@@ -5,7 +5,12 @@
 ### Step 1: Install Dependencies
 ```bash
 cd /path/to/threat-intelligence-hunter
-pip install -r requirements.txt
+
+# Recommended: Install as editable package
+pip install -e .
+
+# Or just install requirements
+# pip install -r requirements.txt
 ```
 
 ### Step 2: Set API Key

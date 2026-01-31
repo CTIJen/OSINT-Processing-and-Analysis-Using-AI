@@ -35,6 +35,9 @@ Enhancement suggestions are welcome! Please open an issue with:
 
 3. **Test your changes**
    ```bash
+   # Run unit tests
+   pytest tests/ -v
+   
    # Test basic functionality
    python threat_hunting_script_v2.py --dry-run
    
@@ -125,12 +128,25 @@ cd threat-intelligence-hunter
 python3 -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 
-# Install dependencies
-pip install -r requirements.txt
+# Install in editable mode with dev dependencies
+pip install -e ".[dev]"
 
 # Set up environment
 cp .env.example .env
 # Edit .env with your test API key
+```
+
+### Running Tests
+
+```bash
+# Run all tests
+pytest tests/ -v
+
+# Run specific test file
+pytest tests/test_config.py -v
+
+# Run with coverage report
+pytest tests/ --cov=threat_hunting_script_v2 --cov-report=html
 ```
 
 ### Useful Commands

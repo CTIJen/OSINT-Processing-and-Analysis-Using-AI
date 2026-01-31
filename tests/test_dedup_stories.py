@@ -4,13 +4,15 @@ Tests for story deduplication logic.
 
 import pytest
 import json
-import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from threat_hunting_script_v2 import openai_dedup_stories, DedupedStory, ValidatedStory
+try:
+    from threat_hunting_script_v2 import openai_dedup_stories, DedupedStory, ValidatedStory
+except ImportError:
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from threat_hunting_script_v2 import openai_dedup_stories, DedupedStory, ValidatedStory
 
 
 class TestOpenAIDedupStories:

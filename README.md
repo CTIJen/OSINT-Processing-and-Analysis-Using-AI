@@ -91,8 +91,12 @@ pip install "openai>=1.50.0,<1.60.0"
    source venv/bin/activate  # On Windows: venv\Scripts\activate
    ```
 
-3. **Install dependencies:**
+3. **Install the package and dependencies:**
    ```bash
+   # Recommended: Install in editable mode
+   pip install -e .
+   
+   # Or install just the requirements
    pip install -r requirements.txt
    ```
 
