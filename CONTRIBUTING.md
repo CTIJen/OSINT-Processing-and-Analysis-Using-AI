@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to this project! We welcome contributions from the community.
 
-## 🤝 How to Contribute
+## How to Contribute
 
 ### Reporting Bugs
 
@@ -68,7 +68,7 @@ Enhancement suggestions are welcome! Please open an issue with:
    - Reference any related issues
    - Wait for review
 
-## 📝 Code Style Guidelines
+## Code Style Guidelines
 
 ### Python Code
 - Follow [PEP 8](https://pep8.org/) style guide
@@ -88,7 +88,7 @@ Enhancement suggestions are welcome! Please open an issue with:
 - Use environment variables for secrets
 - Provide example configurations
 
-## 🔒 Security
+## Security
 
 If you discover a security vulnerability, please:
 1. **DO NOT** open a public issue
@@ -96,7 +96,7 @@ If you discover a security vulnerability, please:
 3. Provide details to help reproduce the issue
 4. Allow time for a fix before public disclosure
 
-## 🧪 Testing
+## Testing
 
 Before submitting a PR, please test:
 
@@ -115,7 +115,7 @@ python threat_hunting_script_v2.py --max-items 3  # Should use cache
 python threat_hunting_script_v2.py --max-items 3 --no-cache
 ```
 
-## 💡 Development Tips
+## Development Tips
 
 ### Setting Up Development Environment
 
@@ -165,7 +165,7 @@ rm -rf .cache/
 grep -r "sk-" . --exclude-dir=.git --exclude-dir=venv --exclude-dir=.cache
 ```
 
-## 📋 Areas Looking for Contributions
+## Areas Looking for Contributions
 
 We especially welcome contributions in these areas:
 
@@ -180,14 +180,14 @@ We especially welcome contributions in these areas:
 - [ ] Integration with SIEM/SOAR platforms
 - [ ] Threat actor database expansion
 
-## ❓ Questions?
+## Questions?
 
 If you have questions about contributing:
 - Open an issue with the "question" label
 - Check existing issues and discussions
 - Review the documentation in the repo
 
-## 📜 Code of Conduct
+## Code of Conduct
 
 ### Our Standards
 
@@ -204,5 +204,5 @@ If you have questions about contributing:
 - Publishing others' private information
 - Other unprofessional conduct
 
-Thank you for contributing to making threat intelligence more accessible! 🛡️
+Thank you for contributing to making threat intelligence more accessible!
 
