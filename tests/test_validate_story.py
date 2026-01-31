@@ -79,23 +79,23 @@ class TestOpenAIValidateStory:
         
         assert result is None
     
-    def test_uses_rate_limiter_when_configured(self, mock_openai_client, sample_feed_item):
+    @patch('threat_hunting_script_v2.get_rate_limiter')
+    def test_uses_rate_limiter_when_configured(self, mock_get_limiter, mock_openai_client, sample_feed_item):
         """Should use rate limiter when one is configured."""
-        with patch('threat_hunting_script_v2.get_rate_limiter') as mock_get_limiter:
-            mock_limiter = MagicMock()
-            mock_get_limiter.return_value = mock_limiter
-            
-            openai_validate_story(
-                client=mock_openai_client,
-                model="gpt-4.1-mini",
-                max_output_tokens=5000,
-                threat_actors=["APT28"],
-                item=sample_feed_item,
-                article_text="test article",
-                logger=None
-            )
-            
-            mock_limiter.acquire.assert_called_once()
+        mock_limiter = MagicMock()
+        mock_get_limiter.return_value = mock_limiter
+        
+        openai_validate_story(
+            client=mock_openai_client,
+            model="gpt-4.1-mini",
+            max_output_tokens=5000,
+            threat_actors=["APT28"],
+            item=sample_feed_item,
+            article_text="test article",
+            logger=None
+        )
+        
+        mock_limiter.acquire.assert_called_once()
 
 
 class TestValidatedStoryDataclass:
