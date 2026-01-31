@@ -25,12 +25,19 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
+        pip install -r requirements-dev.txt
     
     - name: Verify installation
       run: |
         python -c "import yaml; import feedparser; import trafilatura; import openai"
     
-    - name: Test configuration validation
+    - name: Run unit tests with mocked responses
+      run: |
+        pytest tests/ -v --tb=short
+      env:
+        OPENAI_API_KEY: sk-test-key-for-mocked-tests
+    
+    - name: Test configuration validation (dry run)
       run: |
         python threat_hunting_script_v2.py --dry-run --verbose
       env:
@@ -42,7 +49,3 @@ jobs:
           echo "WARNING: Potential API key found in code!"
           exit 1
         fi
-
-
-
-

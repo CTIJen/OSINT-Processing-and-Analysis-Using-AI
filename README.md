@@ -34,7 +34,7 @@
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/threat-intelligence-hunter.git
+git clone https://github.com/YOUR-ORG/threat-intelligence-hunter.git
 cd threat-intelligence-hunter
 
 # Install dependencies
@@ -61,11 +61,27 @@ python threat_hunting_script_v2.py
 - Python 3.8 or higher
 - OpenAI API key ([Get one here](https://platform.openai.com/api-keys))
 
+### Tested Versions
+
+This tool has been tested with the following versions:
+
+| Component | Tested Versions |
+|-----------|----------------|
+| Python | 3.8, 3.9, 3.10, 3.11 |
+| OpenAI SDK | 1.50.0 - 1.59.x |
+| PyYAML | 6.0.x |
+| Requests | 2.28.0+ |
+
+**Version Conflicts?** If you encounter dependency issues with OpenAI SDK:
+```bash
+pip install "openai>=1.50.0,<1.60.0"
+```
+
 ### Step-by-Step Installation
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/yourusername/threat-intelligence-hunter.git
+   git clone https://github.com/YOUR-ORG/threat-intelligence-hunter.git
    cd threat-intelligence-hunter
    ```
 
@@ -480,7 +496,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed guidelines.
 
 ```bash
 # Clone your fork
-git clone https://github.com/yourusername/threat-intelligence-hunter.git
+git clone https://github.com/YOUR-ORG/threat-intelligence-hunter.git
 
 # Create virtual environment
 python3 -m venv venv
@@ -505,7 +521,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📧 Contact
 
-- GitHub Issues: [Report a bug or request a feature](https://github.com/yourusername/threat-intelligence-hunter/issues)
+- GitHub Issues: [Report a bug or request a feature](https://github.com/YOUR-ORG/threat-intelligence-hunter/issues)
 
 ## ⚠️ Disclaimer
 

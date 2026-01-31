@@ -40,9 +40,9 @@ USER threat-hunter
 # Set default command
 CMD ["python", "threat_hunting_script_v2.py"]
 
-# Health check (optional)
+# Health check - verify config and dependencies are accessible
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import sys; sys.exit(0)"
+    CMD python -c "import yaml; import openai; yaml.safe_load(open('config.yaml')); print('OK')"
 
 # Labels
 LABEL maintainer="your-email@example.com"

@@ -19,6 +19,9 @@ threat_actors:
  - "FIN7"
  - "Conti"
  - "MuddyWater"
+ - "RedKitten"
+ - "ShinyHunters"
+ - "Scattered LAPSUS$ Hunters"
  # Add more actors based on your threat model
 
 

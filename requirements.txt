@@ -1,28 +1,29 @@
 # Core dependencies for Threat Hunting Script v2
 # Enhanced version with logging, error handling, caching, and concurrent processing
+# Using bounded ranges for open source compatibility and stability
 
 # Environment and configuration
-python-dotenv>=1.0.0
-PyYAML>=6.0.1
+python-dotenv>=1.0.0,<2.0.0
+PyYAML>=6.0.0,<7.0.0
 
 # RSS/Feed parsing
-feedparser>=6.0.11
+feedparser>=6.0.0,<7.0.0
 
 # Web scraping and article extraction
-trafilatura>=1.12.0
-requests>=2.31.0
+trafilatura>=1.12.0,<2.0.0
+requests>=2.28.0,<3.0.0
 
 # Date/time handling
-python-dateutil>=2.8.2
+python-dateutil>=2.8.0,<3.0.0
 
-# OpenAI API
-openai>=1.54.0
+# OpenAI API - tested with 1.50.x through 1.59.x
+openai>=1.50.0,<1.60.0
 
 # Retry logic with exponential backoff
-tenacity>=8.2.3
+tenacity>=8.2.0,<9.0.0
 
 # Progress bars
-tqdm>=4.66.0
+tqdm>=4.66.0,<5.0.0
 
 # STIX 2.1 threat intelligence format
-stix2>=3.0.1
+stix2>=3.0.0,<4.0.0
