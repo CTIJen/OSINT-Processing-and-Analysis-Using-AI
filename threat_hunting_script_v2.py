@@ -26,15 +26,17 @@ load_dotenv()
 import argparse
 import dataclasses
 import datetime as dt
+import fcntl
 import hashlib
 import html
 import json
 import logging
 import os
-import pickle
+# pickle removed - using plain text for cache to avoid RCE risk
 import re
 import requests
 import sys
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -56,6 +58,71 @@ try:
     STIX_AVAILABLE = True
 except ImportError:
     STIX_AVAILABLE = False
+
+
+# ----------------------------
+# Constants - Prompt size limits
+# ----------------------------
+MAX_ARTICLE_TEXT_CHARS = 12000
+MAX_SUMMARY_CHARS = 1500
+MAX_DEDUP_PAYLOAD_CHARS = 22000
+DEDUP_BATCH_SIZE = 15  # Max stories per dedup batch to avoid truncation
+DEFAULT_REQUESTS_PER_MINUTE = 60  # Default OpenAI rate limit
+DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; ThreatIntelHunter/1.0)"
+
+# Configurable user agent (set in main())
+_user_agent: str = DEFAULT_USER_AGENT
+
+
+def get_user_agent() -> str:
+    """Get the configured user agent string."""
+    return _user_agent
+
+
+def set_user_agent(user_agent: str):
+    """Set the user agent string."""
+    global _user_agent
+    _user_agent = user_agent
+
+
+# ----------------------------
+# Rate Limiter
+# ----------------------------
+class RateLimiter:
+    """Thread-safe rate limiter using token bucket algorithm."""
+    
+    def __init__(self, requests_per_minute: int = DEFAULT_REQUESTS_PER_MINUTE):
+        self.requests_per_minute = requests_per_minute
+        self.min_interval = 60.0 / requests_per_minute
+        self._lock = threading.Lock()
+        self._last_request_time = 0.0
+    
+    def acquire(self):
+        """Block until a request can be made within rate limits."""
+        with self._lock:
+            now = time.time()
+            time_since_last = now - self._last_request_time
+            
+            if time_since_last < self.min_interval:
+                sleep_time = self.min_interval - time_since_last
+                time.sleep(sleep_time)
+            
+            self._last_request_time = time.time()
+
+
+# Global rate limiter instance (will be configured in main)
+_rate_limiter: Optional[RateLimiter] = None
+
+
+def get_rate_limiter() -> Optional[RateLimiter]:
+    """Get the global rate limiter instance."""
+    return _rate_limiter
+
+
+def set_rate_limiter(requests_per_minute: int):
+    """Set the global rate limiter with specified rate."""
+    global _rate_limiter
+    _rate_limiter = RateLimiter(requests_per_minute)
 
 
 # ----------------------------
@@ -115,28 +182,72 @@ class DedupedStory:
 # Configuration Validation
 # ----------------------------
 
-def validate_config(cfg: Dict[str, Any]) -> List[str]:
-    """Validate configuration and return list of errors."""
+def validate_config(cfg: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """Validate configuration and return tuple of (errors, warnings)."""
     errors = []
+    warnings = []
     
-    if not cfg.get("threat_actors"):
+    # Validate threat_actors
+    threat_actors = cfg.get("threat_actors", [])
+    if not threat_actors:
         errors.append("No threat_actors configured")
+    else:
+        # Check for empty strings or non-string values
+        valid_actors = []
+        for i, actor in enumerate(threat_actors):
+            if not isinstance(actor, str):
+                errors.append(f"threat_actors[{i}] must be a string, got {type(actor).__name__}")
+            elif not actor.strip():
+                warnings.append(f"threat_actors[{i}] is empty or whitespace-only")
+            else:
+                valid_actors.append(actor)
+        
+        if not valid_actors and threat_actors:
+            errors.append("All threat_actors are empty or invalid")
     
-    if not cfg.get("feeds"):
+    # Validate feeds
+    feeds = cfg.get("feeds", [])
+    if not feeds:
         errors.append("No feeds configured")
+    else:
+        valid_feeds = 0
+        for i, feed in enumerate(feeds):
+            if not isinstance(feed, dict):
+                errors.append(f"feeds[{i}] must be an object")
+                continue
+            
+            if not feed.get("url"):
+                errors.append(f"Feed missing URL: {feed.get('name', f'feeds[{i}]')}")
+            elif not feed.get("url", "").startswith(("http://", "https://")):
+                warnings.append(f"Feed URL may be invalid: {feed.get('name', f'feeds[{i}]')}")
+            else:
+                valid_feeds += 1
         
-    if not isinstance(cfg.get("window_hours", 24), (int, float)):
+        if valid_feeds == 0 and feeds:
+            errors.append("No valid feeds configured (all missing URLs)")
+    
+    # Validate window_hours
+    window_hours = cfg.get("window_hours", 24)
+    if not isinstance(window_hours, (int, float)):
         errors.append("window_hours must be a number")
+    elif window_hours <= 0:
+        errors.append("window_hours must be positive")
+    elif window_hours > 8760:  # More than a year
+        warnings.append(f"window_hours is very large ({window_hours}h = {window_hours/24:.1f} days)")
         
+    # Validate OpenAI config
     openai_cfg = cfg.get("openai", {})
     if not openai_cfg.get("model"):
         errors.append("OpenAI model not specified")
-        
-    for feed in cfg.get("feeds", []):
-        if not feed.get("url"):
-            errors.append(f"Feed missing URL: {feed.get('name', 'unknown')}")
+    
+    max_tokens = openai_cfg.get("max_output_tokens")
+    if max_tokens is not None:
+        if not isinstance(max_tokens, int):
+            errors.append("openai.max_output_tokens must be an integer")
+        elif max_tokens <= 0:
+            errors.append("openai.max_output_tokens must be positive")
             
-    return errors
+    return errors, warnings
 
 
 # ----------------------------
@@ -257,7 +368,7 @@ def get_cache_path(url: str, cache_dir: str = ".cache") -> Path:
     """Get cache file path for a URL."""
     Path(cache_dir).mkdir(exist_ok=True)
     url_hash = hashlib.sha256(url.encode()).hexdigest()
-    return Path(cache_dir) / f"{url_hash}.pkl"
+    return Path(cache_dir) / f"{url_hash}.txt"
 
 
 def fetch_article_text_cached(
@@ -267,35 +378,48 @@ def fetch_article_text_cached(
     logger: Optional[logging.Logger] = None,
     headers_extra: Optional[Dict[str, str]] = None
 ) -> str:
-    """Fetch article with file-based caching."""
+    """Fetch article with file-based caching and file locking to prevent race conditions."""
     cache_path = get_cache_path(url)
+    lock_path = cache_path.with_suffix('.lock')
     
-    # Check cache
-    if cache_path.exists():
-        cache_age = dt.datetime.now().timestamp() - cache_path.stat().st_mtime
-        if cache_age < cache_hours * 3600:
+    # Use file locking to prevent race conditions with concurrent threads
+    try:
+        with open(lock_path, 'w') as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
             try:
-                with open(cache_path, 'rb') as f:
-                    if logger:
-                        logger.debug(f"Cache hit for: {url}")
-                    return pickle.load(f)
-            except Exception as e:
-                if logger:
-                    logger.warning(f"Cache read failed: {e}")
-    
-    # Fetch new
-    text = fetch_article_text(url, timeout_sec, logger, headers_extra)
-    
-    # Save to cache
-    if text:
-        try:
-            with open(cache_path, 'wb') as f:
-                pickle.dump(text, f)
-        except Exception as e:
-            if logger:
-                logger.warning(f"Failed to cache article: {e}")
-    
-    return text
+                # Check cache (inside lock to prevent TOCTOU race)
+                if cache_path.exists():
+                    cache_age = dt.datetime.now(dt.timezone.utc).timestamp() - cache_path.stat().st_mtime
+                    if cache_age < cache_hours * 3600:
+                        try:
+                            with open(cache_path, 'r', encoding='utf-8') as f:
+                                if logger:
+                                    logger.debug(f"Cache hit for: {url}")
+                                return f.read()
+                        except Exception as e:
+                            if logger:
+                                logger.warning(f"Cache read failed: {e}")
+                
+                # Fetch new
+                text = fetch_article_text(url, timeout_sec, logger, headers_extra)
+                
+                # Save to cache
+                if text:
+                    try:
+                        with open(cache_path, 'w', encoding='utf-8') as f:
+                            f.write(text)
+                    except Exception as e:
+                        if logger:
+                            logger.warning(f"Failed to cache article: {e}")
+                
+                return text
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+    except Exception as e:
+        if logger:
+            logger.warning(f"Lock acquisition failed, fetching without cache: {e}")
+        # Fallback: fetch without caching if locking fails
+        return fetch_article_text(url, timeout_sec, logger, headers_extra)
 
 
 @retry(
@@ -311,7 +435,7 @@ def fetch_article_text(
 ) -> str:
     """Fetch article text with retry logic."""
     headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; ThreatIntelHunter/1.0; +https://github.com/CTIJen/OSINT-parsing-for-threat-hunting-using-AI)"
+        "User-Agent": get_user_agent()
     }
     if headers_extra:
         headers.update(headers_extra)
@@ -385,20 +509,29 @@ Link: {item.link}
 Published (if known): {published_iso}
 
 Content (may be partial):
-Summary: {strip_html(item.summary)[:1500]}
+Summary: {strip_html(item.summary)[:MAX_SUMMARY_CHARS]}
 
 Extracted article text:
-{article_text[:12000]}
+{article_text[:MAX_ARTICLE_TEXT_CHARS]}
 """.strip()
 
     try:
-        resp = client.responses.create(
+        # Apply rate limiting if configured
+        limiter = get_rate_limiter()
+        if limiter:
+            limiter.acquire()
+        
+        resp = client.chat.completions.create(
             model=model,
-            input=prompt,
-            max_output_tokens=max_output_tokens,
-            text={
-                "format": {
-                    "type": "json_schema",
+            messages=[
+                {"role": "system", "content": "You are a cybersecurity threat intelligence analyst."},
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=max_output_tokens,
+            timeout=120,  # 2 minute timeout to prevent hanging
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
                     "name": "validated_story",
                     "schema": schema,
                     "strict": True,
@@ -406,7 +539,7 @@ Extracted article text:
             },
         )
 
-        data = json.loads(resp.output_text)
+        data = json.loads(resp.choices[0].message.content)
 
         return ValidatedStory(
             id=item.stable_id(),
@@ -433,6 +566,89 @@ Extracted article text:
         return None
 
 
+def _dedup_single_batch(
+    client: OpenAI,
+    model: str,
+    max_output_tokens: int,
+    batch: List[ValidatedStory],
+    schema: dict,
+    logger: Optional[logging.Logger] = None,
+) -> List[DedupedStory]:
+    """Deduplicate a single batch of stories."""
+    # Provide only what the model needs
+    payload = []
+    for s in batch:
+        payload.append({
+            "id": s.id,
+            "actor": s.actor,
+            "title": s.title,
+            "link": s.link,
+            "feed_name": s.feed_name,
+            "published": s.published,
+            "why_relevant": s.why_relevant,
+            "ttps": s.ttps,
+            "hunting_guidance": s.hunting_guidance,
+        })
+
+    prompt = f"""
+You are deduplicating cybersecurity news validated for threat hunting.
+
+Goal:
+- Merge articles that describe the SAME campaign / incident / technique write-up.
+- Keep SEPARATE clusters for DIFFERENT threat actors, campaigns, or techniques.
+- Each validated story MUST appear in exactly ONE cluster.
+- Prefer keeping multiple sources as citations, but produce ONE consolidated cluster per real-world item.
+- Preserve and merge TTPs and hunting guidance (remove duplicates, keep concise).
+
+CRITICAL RULES:
+1. Every story in the input MUST be included in at least one output cluster.
+2. Do NOT drop or skip any stories from the output.
+3. If stories are about unrelated campaigns or different actors, create separate clusters.
+4. Stories about the same actor but different campaigns should be in separate clusters.
+
+Input contains {len(batch)} validated stories that must all appear in your output:
+{json.dumps(payload, ensure_ascii=False)[:MAX_DEDUP_PAYLOAD_CHARS]}
+""".strip()
+
+    # Apply rate limiting if configured
+    limiter = get_rate_limiter()
+    if limiter:
+        limiter.acquire()
+
+    resp = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": "You are a cybersecurity threat intelligence deduplication specialist."},
+            {"role": "user", "content": prompt}
+        ],
+        max_tokens=max_output_tokens,
+        timeout=120,  # 2 minute timeout to prevent hanging
+        response_format={
+            "type": "json_schema",
+            "json_schema": {
+                "name": "dedup_clusters",
+                "schema": schema,
+                "strict": True,
+            }
+        },
+    )
+    data = json.loads(resp.choices[0].message.content)
+
+    out: List[DedupedStory] = []
+    for c in data["clusters"]:
+        out.append(DedupedStory(
+            cluster_title=c["cluster_title"],
+            actor=c["actor"],
+            campaign_summary=c["campaign_summary"],
+            ttps=list(c["ttps"] or []),
+            hunting_guidance=list(c["hunting_guidance"] or []),
+            sources=list(c["sources"] or []),
+            confidence=float(c["confidence"]),
+        ))
+    
+    return out
+
+
 def openai_dedup_stories(
     client: OpenAI,
     model: str,
@@ -442,6 +658,8 @@ def openai_dedup_stories(
 ) -> List[DedupedStory]:
     """
     Deduplicate overlapping coverage of the same campaign.
+    
+    Handles large inputs by batching to prevent prompt truncation.
     """
     schema = {
         "type": "object",
@@ -482,68 +700,26 @@ def openai_dedup_stories(
         "required": ["clusters"],
     }
 
-    # Provide only what the model needs
-    payload = []
-    for s in validated:
-        payload.append({
-            "id": s.id,
-            "actor": s.actor,
-            "title": s.title,
-            "link": s.link,
-            "feed_name": s.feed_name,
-            "published": s.published,
-            "why_relevant": s.why_relevant,
-            "ttps": s.ttps,
-            "hunting_guidance": s.hunting_guidance,
-        })
-
-    prompt = f"""
-You are deduplicating cybersecurity news validated for threat hunting.
-
-Goal:
-- Merge articles that describe the SAME campaign / incident / technique write-up.
-- Keep SEPARATE clusters for DIFFERENT threat actors, campaigns, or techniques.
-- Each validated story MUST appear in exactly ONE cluster.
-- Prefer keeping multiple sources as citations, but produce ONE consolidated cluster per real-world item.
-- Preserve and merge TTPs and hunting guidance (remove duplicates, keep concise).
-
-CRITICAL RULES:
-1. Every story in the input MUST be included in at least one output cluster.
-2. Do NOT drop or skip any stories from the output.
-3. If stories are about unrelated campaigns or different actors, create separate clusters.
-4. Stories about the same actor but different campaigns should be in separate clusters.
-
-Input contains {len(validated)} validated stories that must all appear in your output:
-{json.dumps(payload, ensure_ascii=False)[:22000]}
-""".strip()
-
     try:
-        resp = client.responses.create(
-            model=model,
-            input=prompt,
-            max_output_tokens=max_output_tokens,
-            text={
-                "format": {
-                    "type": "json_schema",
-                    "name": "dedup_clusters",
-                    "schema": schema,
-                    "strict": True,
-                }
-            },
-        )
-        data = json.loads(resp.output_text)
-
-        out: List[DedupedStory] = []
-        for c in data["clusters"]:
-            out.append(DedupedStory(
-                cluster_title=c["cluster_title"],
-                actor=c["actor"],
-                campaign_summary=c["campaign_summary"],
-                ttps=list(c["ttps"] or []),
-                hunting_guidance=list(c["hunting_guidance"] or []),
-                sources=list(c["sources"] or []),
-                confidence=float(c["confidence"]),
-            ))
+        # Check if batching is needed
+        if len(validated) <= DEDUP_BATCH_SIZE:
+            # Single batch - process directly
+            out = _dedup_single_batch(client, model, max_output_tokens, validated, schema, logger)
+        else:
+            # Multiple batches needed
+            if logger:
+                batch_count = (len(validated) + DEDUP_BATCH_SIZE - 1) // DEDUP_BATCH_SIZE
+                logger.info(f"Large input ({len(validated)} stories) - splitting into {batch_count} batches of up to {DEDUP_BATCH_SIZE}")
+            
+            out: List[DedupedStory] = []
+            for i in range(0, len(validated), DEDUP_BATCH_SIZE):
+                batch = validated[i:i + DEDUP_BATCH_SIZE]
+                batch_num = i // DEDUP_BATCH_SIZE + 1
+                if logger:
+                    logger.info(f"Processing dedup batch {batch_num} ({len(batch)} stories)")
+                
+                batch_clusters = _dedup_single_batch(client, model, max_output_tokens, batch, schema, logger)
+                out.extend(batch_clusters)
         
         # Validate we didn't lose stories during deduplication
         if out:
@@ -608,7 +784,7 @@ def load_feed_items(
 ) -> List[FeedItem]:
     """Load feed items with retry logic."""
     headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; ThreatIntelHunter/1.0; +https://github.com/CTIJen/OSINT-parsing-for-threat-hunting-using-AI)"
+        "User-Agent": get_user_agent()
     }
     if headers_extra:
         headers.update(headers_extra)
@@ -790,9 +966,14 @@ def process_candidates_concurrent(
     max_workers: int = 5,
     use_cache: bool = True,
     feed_headers_by_name: Optional[Dict[str, Dict[str, str]]] = None,
-) -> List[ValidatedStory]:
-    """Process candidates concurrently with progress tracking."""
+) -> Tuple[List[ValidatedStory], int]:
+    """Process candidates concurrently with progress tracking.
+    
+    Returns:
+        Tuple of (validated stories list, validation failure count)
+    """
     validated: List[ValidatedStory] = []
+    failure_count = 0
     
     logger.info(f"Processing {len(candidate_items)} candidate items with {max_workers} workers")
     
@@ -821,13 +1002,19 @@ def process_candidates_concurrent(
                     story = future.result()
                     if story:
                         validated.append(story)
+                    else:
+                        failure_count += 1
                 except Exception as e:
                     item = future_to_item[future]
                     logger.error(f"Error processing {item.title}: {e}")
+                    failure_count += 1
                 finally:
                     pbar.update(1)
     
-    return validated
+    if failure_count > 0:
+        logger.warning(f"Validation failures: {failure_count}/{len(candidate_items)} items failed to validate")
+    
+    return validated, failure_count
 
 
 # ----------------------------
@@ -875,6 +1062,9 @@ def render_markdown(org: str, day: str, clusters: List[DedupedStory]) -> str:
         lines.append("**Sources**")
         for s in c.sources:
             pub = s.get("published") or ""
+            # Handle case where "None" is returned as string instead of null
+            if pub in ("None", "null"):
+                pub = ""
             lines.append(f"- [{s['title']}]({s['link']}) — {s['feed_name']}" + (f" ({pub})" if pub else ""))
         lines.append("")
 
@@ -996,8 +1186,12 @@ def generate_stix_bundle(
             stix_objects.append(relationship)
             cluster_refs.append(relationship.id)
         
-        # Create Report for the cluster
-        report_uuid = uuid.uuid5(namespace, f"report-{cluster.cluster_title}")
+        # Create Report for the cluster (UUID based on content for dedup in MISP/OpenCTI)
+        source_links = sorted([s.get("link", "") for s in cluster.sources])
+        content_hash = hashlib.sha256(
+            f"{cluster.cluster_title}|{cluster.actor}|{'|'.join(source_links)}".encode()
+        ).hexdigest()[:16]
+        report_uuid = uuid.uuid5(namespace, f"report-{content_hash}")
         
         # Build external references for the report
         report_ext_refs = []
@@ -1042,11 +1236,15 @@ def generate_summary_stats(
     validated: List[ValidatedStory],
     clusters: List[DedupedStory],
     processing_time: float,
+    validation_failures: int = 0,
 ) -> Dict[str, Any]:
     """Generate processing statistics."""
+    total_attempted = len(candidate_items)
     return {
-        "total_items_fetched": len(candidate_items),
+        "total_items_fetched": total_attempted,
         "items_validated": len(validated),
+        "validation_failures": validation_failures,
+        "validation_success_rate": round((len(validated) / total_attempted * 100), 1) if total_attempted > 0 else 0,
         "substantive_stories": len([v for v in validated if v.is_substantive]),
         "final_clusters": len(clusters),
         "actors_found": list(set(c.actor for c in clusters if c.actor)),
@@ -1122,6 +1320,12 @@ def main() -> int:
         default=0.7,
         help="Flag stories below this confidence score for review (default: 0.7)"
     )
+    ap.add_argument(
+        "--rate-limit",
+        type=int,
+        default=None,
+        help="OpenAI API requests per minute (default: from config or 60)"
+    )
 
     args = ap.parse_args()
     start_time = time.time()
@@ -1134,11 +1338,15 @@ def main() -> int:
         return 2
 
     # Validate configuration
-    errors = validate_config(cfg)
+    errors, warnings = validate_config(cfg)
+    if warnings:
+        print("Configuration warnings:", file=sys.stderr)
+        for warn in warnings:
+            print(f"  ⚠ {warn}", file=sys.stderr)
     if errors:
         print("Configuration errors:", file=sys.stderr)
         for err in errors:
-            print(f"  - {err}", file=sys.stderr)
+            print(f"  ✗ {err}", file=sys.stderr)
         return 2
 
     # Extract config values
@@ -1154,6 +1362,14 @@ def main() -> int:
 
     model = cfg.get("openai", {}).get("model", "gpt-4.1-mini")
     max_output_tokens = int(cfg.get("openai", {}).get("max_output_tokens", 5000))
+    
+    # Initialize rate limiter
+    rate_limit = args.rate_limit or cfg.get("openai", {}).get("requests_per_minute", DEFAULT_REQUESTS_PER_MINUTE)
+    set_rate_limiter(rate_limit)
+    
+    # Configure user agent
+    user_agent = cfg.get("http", {}).get("user_agent", DEFAULT_USER_AGENT)
+    set_user_agent(user_agent)
 
     # Setup logging
     now = utcnow()
@@ -1171,6 +1387,7 @@ def main() -> int:
     logger.info(f"Concurrent workers: {args.max_workers}")
     logger.info(f"Cache enabled: {not args.no_cache}")
     logger.info(f"Low confidence threshold: {args.flag_low_confidence}")
+    logger.info(f"API rate limit: {rate_limit} requests/minute")
 
     # Check API key
     if not args.dry_run:
@@ -1233,6 +1450,8 @@ def main() -> int:
         candidate_items = candidate_items[:args.max_items]
         logger.info(f"Limited to {len(candidate_items)} items for testing")
 
+    validation_failures = 0  # Track failed validations
+    
     if not candidate_items:
         logger.warning("No candidate items found")
         validated = []
@@ -1243,7 +1462,7 @@ def main() -> int:
         clusters = []
     else:
         # 2) Process candidates concurrently
-        validated = process_candidates_concurrent(
+        validated, validation_failures = process_candidates_concurrent(
             candidate_items=candidate_items,
             threat_actors=threat_actors,
             must_also=must_also,
@@ -1326,12 +1545,14 @@ def main() -> int:
 
     # 4) Generate statistics
     processing_time = time.time() - start_time
-    stats = generate_summary_stats(candidate_items, validated, clusters, processing_time)
+    stats = generate_summary_stats(candidate_items, validated, clusters, processing_time, validation_failures)
 
     logger.info("=" * 60)
     logger.info("Processing Summary:")
     logger.info(f"  Total items: {stats['total_items_fetched']}")
     logger.info(f"  Validated stories: {stats['items_validated']}")
+    if stats['validation_failures'] > 0:
+        logger.info(f"  Validation failures: {stats['validation_failures']} ({stats['validation_success_rate']}% success rate)")
     logger.info(f"  Final clusters: {stats['final_clusters']}")
     logger.info(f"  Actors found: {', '.join(stats['actors_found']) if stats['actors_found'] else 'None'}")
     logger.info(f"  Processing time: {stats['processing_time_seconds']}s")

@@ -117,7 +117,7 @@ def check_api_key():
     
     api_key = os.getenv("OPENAI_API_KEY")
     if api_key:
-        print(f"  ✓ OPENAI_API_KEY found ({api_key[:7]}...)")
+        print(f"  ✓ OPENAI_API_KEY found (length: {len(api_key)} chars)")
         return True
     else:
         print("  ⚠ OPENAI_API_KEY not set")

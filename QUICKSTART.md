@@ -4,7 +4,7 @@
 
 ### Step 1: Install Dependencies
 ```bash
-cd "/Users/jkwas/Threat Hunting Script/Two"
+cd /path/to/threat-intelligence-hunter
 pip install -r requirements.txt
 ```
 
