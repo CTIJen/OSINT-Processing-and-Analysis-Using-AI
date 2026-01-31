@@ -6,7 +6,7 @@ import pytest
 import tempfile
 import os
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, mock_open
 
 try:
     from threat_hunting_script_v2 import get_cache_path, fetch_article_text_cached
@@ -53,8 +53,9 @@ class TestCachePath:
 class TestFetchArticleCached:
     """Tests for cached article fetching."""
     
+    @patch('fcntl.flock')  # Mock fcntl to avoid locking issues in CI
     @patch('threat_hunting_script_v2.fetch_article_text')
-    def test_cache_miss_fetches_article(self, mock_fetch):
+    def test_cache_miss_fetches_article(self, mock_fetch, mock_flock):
         """On cache miss, should fetch the article."""
         mock_fetch.return_value = "Article content"
         
@@ -67,8 +68,9 @@ class TestFetchArticleCached:
                 
                 mock_fetch.assert_called_once()
     
+    @patch('fcntl.flock')  # Mock fcntl to avoid locking issues in CI
     @patch('threat_hunting_script_v2.fetch_article_text')
-    def test_cache_stores_plain_text(self, mock_fetch):
+    def test_cache_stores_plain_text(self, mock_fetch, mock_flock):
         """Cache should store content as plain text (not pickle)."""
         mock_fetch.return_value = "Article content"
         

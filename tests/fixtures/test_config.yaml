@@ -1,0 +1,30 @@
+# Minimal test configuration for CI/CD
+# This allows tests to run without requiring a full production config
+
+project:
+  org_name: "Test Organization"
+  timezone: "UTC"
+
+openai:
+  model: "gpt-4.1-mini"
+  max_output_tokens: 5000
+  requests_per_minute: 60
+
+window_hours: 24
+
+threat_actors:
+  - "APT28"
+  - "Lazarus Group"
+  - "FIN7"
+
+feeds:
+  - name: "Test Feed"
+    url: "https://example.com/feed.xml"
+
+prefilter:
+  drop_title_prefixes: []
+  drop_title_contains: []
+
+output:
+  out_dir: "./out"
+  file_prefix: "test_threat_intel"
