@@ -5,13 +5,15 @@ Tests for caching functionality.
 import pytest
 import tempfile
 import os
-import sys
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from threat_hunting_script_v2 import get_cache_path, fetch_article_text_cached
+try:
+    from threat_hunting_script_v2 import get_cache_path, fetch_article_text_cached
+except ImportError:
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from threat_hunting_script_v2 import get_cache_path, fetch_article_text_cached
 
 
 class TestCachePath:

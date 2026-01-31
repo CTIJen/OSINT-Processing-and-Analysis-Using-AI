@@ -3,12 +3,14 @@ Tests for configuration validation.
 """
 
 import pytest
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from threat_hunting_script_v2 import validate_config
+try:
+    from threat_hunting_script_v2 import validate_config
+except ImportError:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from threat_hunting_script_v2 import validate_config
 
 
 class TestValidateConfig:
