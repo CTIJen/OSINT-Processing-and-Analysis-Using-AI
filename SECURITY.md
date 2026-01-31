@@ -1,6 +1,6 @@
 # Security Policy
 
-## 🔒 Reporting a Vulnerability
+## Reporting a Vulnerability
 
 If you discover a security vulnerability in this project, please help us by reporting it responsibly.
 
@@ -32,14 +32,14 @@ If you discover a security vulnerability in this project, please help us by repo
 - **Status Update**: Within 7 days
 - **Fix Timeline**: Varies by severity (typically 30-90 days)
 
-## 🛡️ Supported Versions
+## Supported Versions
 
 | Version | Supported          | Notes |
 | ------- | ------------------ | ----- |
 | 1.0.x   | :white_check_mark: | Current stable release |
 | < 1.0   | :x:                | Please upgrade |
 
-## 🔐 Security Best Practices
+## Security Best Practices
 
 When using this tool:
 
@@ -71,7 +71,7 @@ When using this tool:
 - ✅ Consider using proxy for feed fetching
 - ✅ Monitor network traffic for anomalies
 
-## 🔍 Known Security Considerations
+## Known Security Considerations
 
 ### API Key Exposure Risk
 - **Risk**: API keys stored in `.env` files
@@ -104,7 +104,7 @@ When using this tool:
   - Use `pip audit` or similar tools
   - Pin versions in production
 
-## 🔄 Dependency Security
+## Dependency Security
 
 ### Checking for Vulnerabilities
 
@@ -133,7 +133,7 @@ pip install --upgrade package-name
 pip freeze > requirements.txt
 ```
 
-## 📋 Security Checklist for Users
+## Security Checklist for Users
 
 Before deploying:
 - [ ] API keys stored securely in `.env`
@@ -145,7 +145,7 @@ Before deploying:
 - [ ] Access controls implemented
 - [ ] Backup and recovery plan in place
 
-## 🔐 Hardening Recommendations
+## Hardening Recommendations
 
 ### Production Deployment
 
@@ -184,7 +184,7 @@ Before deploying:
    docker run --network=threat-intel-net ...
    ```
 
-## ⚠️ Disclaimer
+## Disclaimer
 
 This tool is provided "as-is" without any warranties. Users are responsible for:
 - Securing their own deployments
@@ -193,14 +193,14 @@ This tool is provided "as-is" without any warranties. Users are responsible for:
 - Validating AI-generated outputs
 - Using the tool ethically and legally
 
-## 📞 Contact
+## Contact
 
 For security concerns:
 - Use GitHub Security Advisories
 - Create a private security report
 - Email maintainers directly
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
 We appreciate responsible disclosure from security researchers. Contributors who responsibly report vulnerabilities will be acknowledged (with their permission) in our security advisories and release notes.
 

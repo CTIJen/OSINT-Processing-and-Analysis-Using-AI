@@ -1,36 +1,36 @@
-# 🛡️ Automated Threat Intelligence Hunter
+# Automated Threat Intelligence Hunter
 
 > An AI-powered tool that automatically monitors cybersecurity RSS feeds, validates threat actor activity, and generates actionable threat hunting reports.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
 
-## ✨ Features
+## Features
 
-- 🤖 **AI-Powered Analysis**: Uses OpenAI to validate and extract threat intelligence
-- ⚡ **Concurrent Processing**: 3-5x faster than sequential processing
-- 🔄 **Intelligent Caching**: Avoids redundant API calls with 24-hour cache
-- 🎯 **Actor-Focused**: Monitors specific threat actors relevant to your organization
-- 📊 **Rich Reporting**: Generates Markdown, HTML, and JSON reports
-- 🔁 **Retry Logic**: Robust error handling with exponential backoff
-- 📈 **Progress Tracking**: Real-time progress bars and detailed logging
-- 🛠️ **Highly Configurable**: Customize feeds, actors, time windows, and more
+- **AI-Powered Analysis**: Uses OpenAI to validate and extract threat intelligence
+- **Concurrent Processing**: 3-5x faster than sequential processing
+- **Intelligent Caching**: Avoids redundant API calls with 24-hour cache
+- **Actor-Focused**: Monitors specific threat actors relevant to your organization
+- **Rich Reporting**: Generates Markdown, HTML, and JSON reports
+- **Retry Logic**: Robust error handling with exponential backoff
+- **Progress Tracking**: Real-time progress bars and detailed logging
+- **Highly Configurable**: Customize feeds, actors, time windows, and more
 
-## 📋 Table of Contents
+## Table of Contents
 
-- [Quick Start](#-quick-start)
-- [Installation](#-installation)
-- [Configuration](#-configuration)
-- [Usage](#-usage)
-- [Output](#-output)
-- [CLI Options](#-cli-options)
-- [Scheduling](#-scheduling-automated-runs)
-- [Integrations](#-integrations)
-- [Architecture](#-architecture)
-- [Contributing](#-contributing)
-- [License](#-license)
+- [Quick Start](#quick-start)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [Output](#output)
+- [CLI Options](#cli-options)
+- [Scheduling](#scheduling-automated-runs)
+- [Integrations](#integrations)
+- [Architecture](#architecture)
+- [Contributing](#contributing)
+- [License](#license)
 
-## 🚀 Quick Start
+## Quick Start
 
 ```bash
 # Clone the repository
@@ -54,7 +54,7 @@ python threat_hunting_script_v2.py --max-items 5 --verbose
 python threat_hunting_script_v2.py
 ```
 
-## 📦 Installation
+## Installation
 
 ### Prerequisites
 
@@ -110,7 +110,7 @@ pip install "openai>=1.50.0,<1.60.0"
    OPENAI_API_KEY=sk-your-actual-api-key-here
    ```
 
-## ⚙️ Configuration
+## Configuration
 
 Edit `config.yaml` to customize:
 
@@ -146,7 +146,7 @@ openai:
 
 See [`config.yaml`](config.yaml) for full configuration options.
 
-## 🎯 Usage
+## Usage
 
 ### Basic Usage
 
@@ -180,7 +180,7 @@ python threat_hunting_script_v2.py --max-workers 10
 python threat_hunting_script_v2.py --max-workers 2
 ```
 
-## 📊 Output
+## Output
 
 The script generates multiple output formats in the `out/` directory:
 
@@ -217,7 +217,7 @@ Industry-standard threat intelligence format, compatible with:
 ### 5. **Log File** (`threat_hunt_YYYY-MM-DD.log`)
 Detailed execution logs for debugging
 
-## 🎛️ CLI Options
+## CLI Options
 
 | Option | Description | Default |
 |--------|-------------|---------|
@@ -228,7 +228,7 @@ Detailed execution logs for debugging
 | `--max-workers N` | Concurrent workers | `5` |
 | `--no-cache` | Disable article caching | `False` |
 
-## ⏰ Scheduling Automated Runs
+## Scheduling Automated Runs
 
 ### Linux/macOS (crontab)
 
@@ -261,7 +261,7 @@ COPY . .
 CMD ["python", "threat_hunting_script_v2.py"]
 ```
 
-## 📤 Integrations
+## Integrations
 
 All output formats are designed for easy delivery to analysts. Pick your preferred method:
 
@@ -279,13 +279,13 @@ The HTML report is designed to be sent directly as an email body:
 ```bash
 # Using mailx (most Unix systems)
 cat out/daily_threat_intel_$(date +%Y-%m-%d).html | mailx -a "Content-Type: text/html" \
-  -s "🛡️ Daily Threat Intel Report" \
+  -s "Daily Threat Intel Report" \
   soc-team@yourcompany.com
 
 # Using sendmail
 (
   echo "To: soc-team@yourcompany.com"
-  echo "Subject: 🛡️ Daily Threat Intel Report"
+  echo "Subject: Daily Threat Intel Report"
   echo "Content-Type: text/html"
   echo ""
   cat out/daily_threat_intel_$(date +%Y-%m-%d).html
@@ -301,7 +301,7 @@ cat out/daily_threat_intel_$(date +%Y-%m-%d).html | msmtp -a default \
 ```bash
 # Send today's findings to Slack
 curl -X POST -H 'Content-type: application/json' \
-  --data "$(jq '{text: "🛡️ Threat Intel: \(.cluster_count) clusters found", attachments: [.clusters[] | {title: .cluster_title, text: .campaign_summary, color: "danger"}]}' out/daily_threat_intel_$(date +%Y-%m-%d).json)" \
+  --data "$(jq '{text: "Threat Intel: \(.cluster_count) clusters found", attachments: [.clusters[] | {title: .cluster_title, text: .campaign_summary, color: "danger"}]}' out/daily_threat_intel_$(date +%Y-%m-%d).json)" \
   https://hooks.slack.com/services/YOUR/WEBHOOK/URL
 ```
 
@@ -310,7 +310,7 @@ curl -X POST -H 'Content-type: application/json' \
 ```bash
 # Send findings to Discord
 curl -X POST -H 'Content-type: application/json' \
-  --data "$(jq '{content: "🛡️ Daily Threat Intel", embeds: [.clusters[] | {title: .cluster_title, description: .campaign_summary, color: 15158332}]}' out/daily_threat_intel_$(date +%Y-%m-%d).json)" \
+  --data "$(jq '{content: "Daily Threat Intel", embeds: [.clusters[] | {title: .cluster_title, description: .campaign_summary, color: 15158332}]}' out/daily_threat_intel_$(date +%Y-%m-%d).json)" \
   https://discord.com/api/webhooks/YOUR/WEBHOOK/URL
 ```
 
@@ -319,7 +319,7 @@ curl -X POST -H 'Content-type: application/json' \
 ```bash
 # Send findings to Teams
 curl -X POST -H 'Content-type: application/json' \
-  --data "$(jq '{"@type": "MessageCard", "themeColor": "d63384", "title": "🛡️ Daily Threat Intel", "text": "Found \(.cluster_count) threat clusters", "sections": [.clusters[] | {activityTitle: .cluster_title, text: .campaign_summary}]}' out/daily_threat_intel_$(date +%Y-%m-%d).json)" \
+  --data "$(jq '{"@type": "MessageCard", "themeColor": "d63384", "title": "Daily Threat Intel", "text": "Found \(.cluster_count) threat clusters", "sections": [.clusters[] | {activityTitle: .cluster_title, text: .campaign_summary}]}' out/daily_threat_intel_$(date +%Y-%m-%d).json)" \
   https://outlook.office.com/webhook/YOUR/WEBHOOK/URL
 ```
 
@@ -365,13 +365,13 @@ jq '.clusters[] | select(.confidence > 0.9)' out/daily_threat_intel_*.json
 # In crontab: Run daily at 8 AM, then send to Slack
 0 8 * * * cd /path/to/threat-intel && ./venv/bin/python threat_hunting_script_v2.py && \
   curl -X POST -H 'Content-type: application/json' \
-  --data "$(jq '{text: "🛡️ Threat Intel: \(.cluster_count) clusters found", attachments: [.clusters[] | {title: .cluster_title, text: .campaign_summary, color: "danger"}]}' out/daily_threat_intel_$(date +%Y-%m-%d).json)" \
+  --data "$(jq '{text: "Threat Intel: \(.cluster_count) clusters found", attachments: [.clusters[] | {title: .cluster_title, text: .campaign_summary, color: "danger"}]}' out/daily_threat_intel_$(date +%Y-%m-%d).json)" \
   https://hooks.slack.com/services/YOUR/WEBHOOK/URL
 
 # Run daily at 8 AM, then email the HTML report
 0 8 * * * cd /path/to/threat-intel && ./venv/bin/python threat_hunting_script_v2.py && \
   cat out/daily_threat_intel_$(date +%Y-%m-%d).html | mailx -a "Content-Type: text/html" \
-  -s "🛡️ Daily Threat Intel" soc-team@yourcompany.com
+  -s "Daily Threat Intel" soc-team@yourcompany.com
 ```
 
 ### GitHub Actions (Recommended for Teams)
@@ -418,7 +418,7 @@ jobs:
         if: success()
         run: |
           curl -X POST -H 'Content-type: application/json' \
-            --data "$(jq '{text: "🛡️ Threat Intel: \(.cluster_count) clusters found. Download: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}", attachments: [.clusters[] | {title: .cluster_title, text: .campaign_summary, color: "danger"}]}' out/daily_threat_intel_*.json | head -1)" \
+            --data "$(jq '{text: "Threat Intel: \(.cluster_count) clusters found. Download: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}", attachments: [.clusters[] | {title: .cluster_title, text: .campaign_summary, color: "danger"}]}' out/daily_threat_intel_*.json | head -1)" \
             ${{ secrets.SLACK_WEBHOOK_URL }}
             
       # Option 2: Send via email (using a mail action)
@@ -430,16 +430,16 @@ jobs:
           server_port: 587
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "🛡️ Daily Threat Intel Report"
+          subject: "Daily Threat Intel Report"
           to: soc-team@yourcompany.com
           from: threat-intel-bot@yourcompany.com
           html_body: file://out/daily_threat_intel_*.html
           attachments: out/*.stix.json
 ```
 
-> 💡 **Pro tip:** Use GitHub Actions artifacts + Slack notification for the best experience. Analysts get a ping with a direct download link.
+> **Pro tip:** Use GitHub Actions artifacts + Slack notification for the best experience. Analysts get a ping with a direct download link.
 
-## 🏗️ Architecture
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -484,7 +484,7 @@ jobs:
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## 🤝 Contributing
+## Contributing
 
 Contributions are welcome! Here's how you can help:
 
@@ -513,25 +513,25 @@ pip install -r requirements.txt
 python threat_hunting_script_v2.py --dry-run --verbose
 ```
 
-## 📄 License
+## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
 - OpenAI for the GPT API
 - All the cybersecurity news feeds that make this possible
 - The threat intelligence community
 
-## 📧 Contact
+## Contact
 
 - GitHub Issues: [Report a bug or request a feature](https://github.com/YOUR-ORG/threat-intelligence-hunter/issues)
 
-## ⚠️ Disclaimer
+## Disclaimer
 
 This tool is for security research and defense purposes only. Always ensure you have proper authorization before conducting threat hunting activities. The accuracy of AI-generated analysis should be verified by human analysts.
 
-## 🔍 Example Output
+## Example Output
 
 Here's what a typical report looks like:
 
@@ -557,7 +557,7 @@ APT28 conducting sophisticated phishing campaign using credential harvesting...
 - Review proxy logs for connections to known C2 infrastructure
 ```
 
-## 🚀 Roadmap
+## Roadmap
 
 - [ ] Add support for more threat intelligence feeds
 - [ ] Integration with MISP and other TIP platforms
@@ -568,11 +568,11 @@ APT28 conducting sophisticated phishing campaign using credential harvesting...
 - [ ] Machine learning for automated actor attribution
 - [ ] Plugin system for custom analyzers
 
-> 💡 **Tip:** Manual webhook integration is already supported! See the [Integrations](#-integrations) section for copy-paste examples.
+> **Tip:** Manual webhook integration is already supported! See the [Integrations](#integrations) section for copy-paste examples.
 
 ---
 
-Made with ❤️ for the cybersecurity community
+Made for the cybersecurity community
 
 
 
