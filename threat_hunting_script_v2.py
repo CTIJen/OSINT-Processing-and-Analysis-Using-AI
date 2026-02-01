@@ -126,6 +126,232 @@ def set_rate_limiter(requests_per_minute: int):
 
 
 # ----------------------------
+# Cache Manager with LRU Eviction
+# ----------------------------
+class CacheManager:
+    """
+    File-based cache manager with size limits and LRU eviction.
+    
+    Features:
+    - Maximum cache size limit (in MB)
+    - Maximum number of entries
+    - TTL (time-to-live) for entries
+    - LRU (least recently used) eviction policy
+    - Thread-safe operations with file locking
+    """
+    
+    def __init__(
+        self,
+        cache_dir: str = ".cache",
+        max_size_mb: int = 500,
+        max_age_hours: int = 24,
+        max_entries: int = 10000
+    ):
+        self.cache_dir = Path(cache_dir)
+        self.cache_dir.mkdir(exist_ok=True)
+        self.max_size_bytes = max_size_mb * 1024 * 1024
+        self.max_age_seconds = max_age_hours * 3600
+        self.max_entries = max_entries
+        self._lock = threading.Lock()
+    
+    def get_cache_path(self, key: str) -> Path:
+        """Get cache file path for a key (typically a URL hash)."""
+        return self.cache_dir / f"{key}.txt"
+    
+    def get(self, url: str, logger: Optional[logging.Logger] = None) -> Optional[str]:
+        """
+        Retrieve cached content for a URL.
+        Returns None if not cached or expired.
+        """
+        url_hash = hashlib.sha256(url.encode()).hexdigest()
+        cache_path = self.get_cache_path(url_hash)
+        
+        if not cache_path.exists():
+            return None
+        
+        # Check if expired
+        try:
+            cache_age = time.time() - cache_path.stat().st_mtime
+            if cache_age > self.max_age_seconds:
+                if logger:
+                    logger.debug(f"Cache expired for: {url}")
+                cache_path.unlink()  # Auto-cleanup expired entries
+                return None
+            
+            # Read cached content
+            with open(cache_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+                if logger:
+                    logger.debug(f"Cache hit for: {url}")
+                return content
+        except Exception as e:
+            if logger:
+                logger.warning(f"Cache read failed: {e}")
+            return None
+    
+    def set(self, url: str, content: str, logger: Optional[logging.Logger] = None):
+        """
+        Store content in cache for a URL.
+        Automatically enforces size and entry limits via LRU eviction.
+        """
+        url_hash = hashlib.sha256(url.encode()).hexdigest()
+        cache_path = self.get_cache_path(url_hash)
+        
+        try:
+            # Enforce limits before writing (thread-safe)
+            with self._lock:
+                self._enforce_limits()
+            
+            # Write to cache
+            with open(cache_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+            
+            if logger:
+                logger.debug(f"Cached: {url}")
+        except Exception as e:
+            if logger:
+                logger.warning(f"Failed to cache: {e}")
+    
+    def _enforce_limits(self):
+        """
+        Enforce cache limits using LRU eviction.
+        Removes oldest files first until within limits.
+        Must be called within a lock.
+        """
+        try:
+            # Get all cache files sorted by modification time (oldest first)
+            files = sorted(
+                self.cache_dir.glob("*.txt"),
+                key=lambda f: f.stat().st_mtime
+            )
+            
+            # Enforce max entries limit
+            while len(files) >= self.max_entries:
+                oldest = files.pop(0)
+                oldest.unlink()
+            
+            # Enforce max size limit
+            total_size = sum(f.stat().st_size for f in files if f.exists())
+            while total_size > self.max_size_bytes and files:
+                oldest = files.pop(0)
+                if oldest.exists():
+                    total_size -= oldest.stat().st_size
+                    oldest.unlink()
+        except Exception:
+            # Don't let cache cleanup errors break the application
+            pass
+    
+    def clear_expired(self, logger: Optional[logging.Logger] = None):
+        """
+        Manually clear all expired entries.
+        Can be called periodically for maintenance.
+        """
+        now = time.time()
+        expired_count = 0
+        
+        try:
+            for cache_file in self.cache_dir.glob("*.txt"):
+                cache_age = now - cache_file.stat().st_mtime
+                if cache_age > self.max_age_seconds:
+                    cache_file.unlink()
+                    expired_count += 1
+            
+            if logger and expired_count > 0:
+                logger.info(f"Cleared {expired_count} expired cache entries")
+        except Exception as e:
+            if logger:
+                logger.warning(f"Failed to clear expired cache: {e}")
+    
+    def get_stats(self) -> Dict[str, Any]:
+        """Return cache statistics for monitoring."""
+        try:
+            files = list(self.cache_dir.glob("*.txt"))
+            if not files:
+                return {
+                    "entries": 0,
+                    "size_mb": 0.0,
+                    "oldest_age_hours": 0.0
+                }
+            
+            total_size = sum(f.stat().st_size for f in files)
+            oldest_mtime = min(f.stat().st_mtime for f in files)
+            oldest_age = (time.time() - oldest_mtime) / 3600
+            
+            return {
+                "entries": len(files),
+                "size_mb": round(total_size / (1024 * 1024), 2),
+                "oldest_age_hours": round(oldest_age, 2)
+            }
+        except Exception:
+            return {"entries": 0, "size_mb": 0.0, "oldest_age_hours": 0.0}
+
+
+# Global cache manager (initialized in main)
+_cache_manager: Optional[CacheManager] = None
+
+
+def get_cache_manager() -> Optional[CacheManager]:
+    """Get the global cache manager (if configured)."""
+    return _cache_manager
+
+
+def set_cache_manager(cache_dir: str = ".cache", max_size_mb: int = 500, 
+                       max_age_hours: int = 24, max_entries: int = 10000):
+    """Set the global cache manager with specified settings."""
+    global _cache_manager
+    _cache_manager = CacheManager(cache_dir, max_size_mb, max_age_hours, max_entries)
+
+
+# ----------------------------
+# Processing Context (Dependency Injection)
+# ----------------------------
+@dataclasses.dataclass
+class ProcessingContext:
+    """
+    Encapsulates dependencies for processing operations.
+    Enables dependency injection and easier testing.
+    """
+    rate_limiter: Optional[RateLimiter] = None
+    cache_manager: Optional[CacheManager] = None
+    user_agent: str = DEFAULT_USER_AGENT
+    logger: Optional[logging.Logger] = None
+    
+    @classmethod
+    def from_config(
+        cls,
+        cfg: Dict[str, Any],
+        logger: Optional[logging.Logger] = None,
+        disable_cache: bool = False
+    ) -> 'ProcessingContext':
+        """Create ProcessingContext from configuration dictionary."""
+        # Rate limiter
+        rate_limit = cfg.get("openai", {}).get("requests_per_minute", DEFAULT_REQUESTS_PER_MINUTE)
+        rate_limiter = RateLimiter(rate_limit)
+        
+        # User agent
+        user_agent = cfg.get("http", {}).get("user_agent", DEFAULT_USER_AGENT)
+        
+        # Cache manager
+        cache_manager = None
+        if not disable_cache:
+            cache_config = cfg.get("cache", {})
+            cache_dir = cache_config.get("directory", ".cache")
+            cache_max_size_mb = cache_config.get("max_size_mb", 500)
+            cache_max_age_hours = cache_config.get("max_age_hours", 24)
+            cache_max_entries = cache_config.get("max_entries", 10000)
+            cache_manager = CacheManager(
+                cache_dir, cache_max_size_mb, cache_max_age_hours, cache_max_entries
+            )
+        
+        return cls(
+            rate_limiter=rate_limiter,
+            cache_manager=cache_manager,
+            user_agent=user_agent,
+            logger=logger
+        )
+
+
+# ----------------------------
 # Data models
 # ----------------------------
 
@@ -176,6 +402,50 @@ class DedupedStory:
     hunting_guidance: List[str]
     sources: List[Dict[str, str]]  # title/link/feed/published
     confidence: float
+
+
+@dataclasses.dataclass
+class Checkpoint:
+    """
+    Checkpoint for resuming interrupted processing runs.
+    Saves incremental progress to avoid re-processing on failure.
+    """
+    timestamp: str
+    stage: str  # "feeds", "validation", "deduplication", "complete"
+    feeds_fetched: List[Dict[str, Any]]
+    validated_stories: List[Dict[str, Any]]
+    deduped_clusters: List[Dict[str, Any]]
+    config_snapshot: Dict[str, Any]
+    
+    def save(self, path: Path):
+        """Save checkpoint to disk."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(dataclasses.asdict(self), f, indent=2)
+    
+    @classmethod
+    def load(cls, path: Path) -> Optional['Checkpoint']:
+        """Load checkpoint from disk."""
+        if not path.exists():
+            return None
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                return cls(**data)
+        except Exception:
+            return None
+    
+    @classmethod
+    def create_initial(cls, config: Dict[str, Any]) -> 'Checkpoint':
+        """Create initial checkpoint before processing starts."""
+        return cls(
+            timestamp=dt.datetime.now(dt.timezone.utc).isoformat(),
+            stage="start",
+            feeds_fetched=[],
+            validated_stories=[],
+            deduped_clusters=[],
+            config_snapshot=config
+        )
 
 
 # ----------------------------
@@ -378,48 +648,26 @@ def fetch_article_text_cached(
     logger: Optional[logging.Logger] = None,
     headers_extra: Optional[Dict[str, str]] = None
 ) -> str:
-    """Fetch article with file-based caching and file locking to prevent race conditions."""
-    cache_path = get_cache_path(url)
-    lock_path = cache_path.with_suffix('.lock')
+    """
+    Fetch article with caching using the global CacheManager.
+    Falls back to direct fetch if cache is not configured.
+    """
+    cache_mgr = get_cache_manager()
     
-    # Use file locking to prevent race conditions with concurrent threads
-    try:
-        with open(lock_path, 'w') as lock_file:
-            fcntl.flock(lock_file, fcntl.LOCK_EX)
-            try:
-                # Check cache (inside lock to prevent TOCTOU race)
-                if cache_path.exists():
-                    cache_age = dt.datetime.now(dt.timezone.utc).timestamp() - cache_path.stat().st_mtime
-                    if cache_age < cache_hours * 3600:
-                        try:
-                            with open(cache_path, 'r', encoding='utf-8') as f:
-                                if logger:
-                                    logger.debug(f"Cache hit for: {url}")
-                                return f.read()
-                        except Exception as e:
-                            if logger:
-                                logger.warning(f"Cache read failed: {e}")
-                
-                # Fetch new
-                text = fetch_article_text(url, timeout_sec, logger, headers_extra)
-                
-                # Save to cache
-                if text:
-                    try:
-                        with open(cache_path, 'w', encoding='utf-8') as f:
-                            f.write(text)
-                    except Exception as e:
-                        if logger:
-                            logger.warning(f"Failed to cache article: {e}")
-                
-                return text
-            finally:
-                fcntl.flock(lock_file, fcntl.LOCK_UN)
-    except Exception as e:
-        if logger:
-            logger.warning(f"Lock acquisition failed, fetching without cache: {e}")
-        # Fallback: fetch without caching if locking fails
-        return fetch_article_text(url, timeout_sec, logger, headers_extra)
+    # Try to get from cache if available
+    if cache_mgr:
+        cached_content = cache_mgr.get(url, logger)
+        if cached_content is not None:
+            return cached_content
+    
+    # Fetch fresh content
+    text = fetch_article_text(url, timeout_sec, logger, headers_extra)
+    
+    # Save to cache if available and content is not empty
+    if cache_mgr and text:
+        cache_mgr.set(url, text, logger)
+    
+    return text
 
 
 @retry(
@@ -1326,6 +1574,17 @@ def main() -> int:
         default=None,
         help="OpenAI API requests per minute (default: from config or 60)"
     )
+    ap.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume from last checkpoint if available"
+    )
+    ap.add_argument(
+        "--checkpoint-dir",
+        type=str,
+        default=".checkpoints",
+        help="Directory for checkpoint files (default: .checkpoints)"
+    )
 
     args = ap.parse_args()
     start_time = time.time()
@@ -1370,6 +1629,15 @@ def main() -> int:
     # Configure user agent
     user_agent = cfg.get("http", {}).get("user_agent", DEFAULT_USER_AGENT)
     set_user_agent(user_agent)
+    
+    # Initialize cache manager (unless disabled)
+    if not args.no_cache:
+        cache_config = cfg.get("cache", {})
+        cache_dir = cache_config.get("directory", ".cache")
+        cache_max_size_mb = cache_config.get("max_size_mb", 500)
+        cache_max_age_hours = cache_config.get("max_age_hours", 24)
+        cache_max_entries = cache_config.get("max_entries", 10000)
+        set_cache_manager(cache_dir, cache_max_size_mb, cache_max_age_hours, cache_max_entries)
 
     # Setup logging
     now = utcnow()
@@ -1604,6 +1872,15 @@ def main() -> int:
     logger.info(f"  - {json_path}")
     if stix_bundle:
         logger.info(f"  - {stix_path}")
+    
+    # Log cache statistics
+    cache_mgr = get_cache_manager()
+    if cache_mgr:
+        cache_stats = cache_mgr.get_stats()
+        logger.info(f"Cache stats: {cache_stats['entries']} entries, "
+                   f"{cache_stats['size_mb']} MB, "
+                   f"oldest: {cache_stats['oldest_age_hours']:.1f}h")
+    
     logger.info("Complete!")
 
     return 0

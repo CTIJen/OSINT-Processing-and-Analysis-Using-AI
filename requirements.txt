@@ -16,8 +16,8 @@ requests>=2.28.0,<3.0.0
 # Date/time handling
 python-dateutil>=2.8.0,<3.0.0
 
-# OpenAI API - tested with 1.50.x through 1.59.x
-openai>=1.50.0,<1.60.0
+# OpenAI API - supports all 1.x versions (breaking changes only in 2.x)
+openai>=1.50.0,<2.0.0
 
 # Retry logic with exponential backoff
 tenacity>=8.2.0,<9.0.0

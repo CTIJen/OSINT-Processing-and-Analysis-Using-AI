@@ -36,6 +36,11 @@ jobs:
         python -c "import yaml; import feedparser; import trafilatura; import openai"
         python -c "from threat_hunting_script_v2 import validate_config, FeedItem, ValidatedStory; print('✓ Module imports successfully')"
     
+    - name: Run type checking with mypy
+      run: |
+        mypy threat_hunting_script_v2.py --ignore-missing-imports --check-untyped-defs
+      continue-on-error: false
+    
     - name: Run unit tests with mocked responses
       run: |
         pytest tests/ -v --tb=short --timeout=300
