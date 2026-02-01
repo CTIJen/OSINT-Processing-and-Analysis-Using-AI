@@ -8,7 +8,7 @@ openai:
  max_output_tokens: 5000
 
 
-window_hours: 24  # Look back 1 day (adjust as needed)
+window_hours: 200  # Look back 1 day (adjust as needed)
 
 
 # Add threat actors relevant to your organization
