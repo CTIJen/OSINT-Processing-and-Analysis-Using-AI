@@ -59,9 +59,10 @@ class TestRenderMarkdown:
         
         md = render_markdown(org, day, clusters)
         
-        # Check for main header
-        assert f"# Test Organization" in md or "# Threat Intelligence" in md
+        # Check for main header (actual format: "# Daily Threat Intel Findings")
+        assert "# Daily Threat Intel" in md or "Daily Threat Intel Findings" in md
         assert "2026-02-01" in md
+        assert "Test Organization" in md
         
         # Check for cluster content
         assert "APT28" in md
