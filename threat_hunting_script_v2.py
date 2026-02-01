@@ -148,7 +148,7 @@ class CacheManager:
         max_entries: int = 10000
     ):
         self.cache_dir = Path(cache_dir)
-        self.cache_dir.mkdir(exist_ok=True)
+        self.cache_dir.mkdir(mode=0o700, exist_ok=True)
         self.max_size_bytes = max_size_mb * 1024 * 1024
         self.max_age_seconds = max_age_hours * 3600
         self.max_entries = max_entries
@@ -422,6 +422,8 @@ class Checkpoint:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(dataclasses.asdict(self), f, indent=2)
+        # Set restrictive permissions (owner read/write only)
+        os.chmod(path, 0o600)
     
     @classmethod
     def load(cls, path: Path) -> Optional['Checkpoint']:
