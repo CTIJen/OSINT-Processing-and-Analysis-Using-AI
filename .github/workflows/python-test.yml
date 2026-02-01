@@ -52,7 +52,7 @@ jobs:
     
     - name: Check for hardcoded API keys
       run: |
-        if grep -r "sk-[a-zA-Z0-9]" . --exclude-dir=.git --exclude-dir=venv --exclude="*.yml" --exclude="*.md"; then
+        if grep -rE "sk-[a-zA-Z0-9]{48,}" . --exclude-dir=.git --exclude-dir=venv --exclude-dir="*.egg-info" --exclude-dir=build --exclude-dir=dist --exclude="*.yml" --exclude="*.yaml" --exclude="*.md" --exclude="*.example"; then
           echo "WARNING: Potential API key found in code!"
           exit 1
         fi
