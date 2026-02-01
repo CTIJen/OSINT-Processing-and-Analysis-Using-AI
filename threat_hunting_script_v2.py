@@ -582,7 +582,7 @@ def parse_dt_maybe(value: Any) -> Optional[dt.datetime]:
 
 def load_config(path: str) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        return yaml.safe_load(f)  # type: ignore[no-any-return]
 
 
 def norm_lower(s: str) -> str:
@@ -688,6 +688,7 @@ def fetch_article_text(
     if headers_extra:
         headers.update(headers_extra)
     try:
+        # SSL certificate verification enabled by default (verify=True)
         r = requests.get(url, headers=headers, timeout=timeout_sec)
         r.raise_for_status()
         html_text = r.text
@@ -787,7 +788,10 @@ Extracted article text:
             },
         )
 
-        data = json.loads(resp.choices[0].message.content)
+        content = resp.choices[0].message.content
+        if content is None:
+            raise ValueError("OpenAI returned empty response content")
+        data = json.loads(content)
 
         return ValidatedStory(
             id=item.stable_id(),
@@ -880,7 +884,10 @@ Input contains {len(batch)} validated stories that must all appear in your outpu
             }
         },
     )
-    data = json.loads(resp.choices[0].message.content)
+    content = resp.choices[0].message.content
+    if content is None:
+        raise ValueError("OpenAI returned empty response content")
+    data = json.loads(content)
 
     out: List[DedupedStory] = []
     for c in data["clusters"]:
@@ -959,7 +966,7 @@ def openai_dedup_stories(
                 batch_count = (len(validated) + DEDUP_BATCH_SIZE - 1) // DEDUP_BATCH_SIZE
                 logger.info(f"Large input ({len(validated)} stories) - splitting into {batch_count} batches of up to {DEDUP_BATCH_SIZE}")
             
-            out: List[DedupedStory] = []
+            out = []
             for i in range(0, len(validated), DEDUP_BATCH_SIZE):
                 batch = validated[i:i + DEDUP_BATCH_SIZE]
                 batch_num = i // DEDUP_BATCH_SIZE + 1
@@ -1037,6 +1044,7 @@ def load_feed_items(
     if headers_extra:
         headers.update(headers_extra)
     try:
+        # SSL certificate verification enabled by default (verify=True)
         r = requests.get(url, headers=headers, timeout=25)
         r.raise_for_status()
 
@@ -1076,7 +1084,7 @@ def load_feed_items(
             return items
 
         parsed = feedparser.parse(r.content)
-        items: List[FeedItem] = []
+        items = []
 
         for e in parsed.entries or []:
             title = getattr(e, "title", "") or ""
@@ -1165,20 +1173,23 @@ def process_item(
             text = fetch_article_text(item.link, logger=logger, headers_extra=headers_extra)
         
         if not text:
-            logger.debug(f"Empty extracted text: {item.feed_name} | {item.title} | {item.link}")
+            if logger:
+                logger.debug(f"Empty extracted text: {item.feed_name} | {item.title} | {item.link}")
             return None
         
         # Check actor mention
         actor = actor_mentioned(item, text, threat_actors)
         if not actor:
-            logger.debug(f"No actor hit: {item.feed_name} | {item.title}")
+            if logger:
+                logger.debug(f"No actor hit: {item.feed_name} | {item.title}")
             return None
         
         # Check must_also keywords if configured
         if must_also:
             blob = " ".join([item.title, strip_html(item.summary), text]).lower()
             if not any(k.lower() in blob for k in must_also):
-                logger.debug(f"Missing required keywords: {item.title}")
+                if logger:
+                    logger.debug(f"Missing required keywords: {item.title}")
                 return None
         
         # OpenAI validation
@@ -1193,13 +1204,15 @@ def process_item(
         )
         
         if story and story.is_substantive:
-            logger.info(f"Validated: {item.title} (Actor: {story.actor})")
+            if logger:
+                logger.info(f"Validated: {item.title} (Actor: {story.actor})")
             return story
         
         return None
     
     except Exception as e:
-        logger.error(f"Error processing item {item.title}: {e}")
+        if logger:
+            logger.error(f"Error processing item {item.title}: {e}")
         return None
 
 
@@ -1476,7 +1489,7 @@ def generate_stix_bundle(
                    f"({len(actor_cache)} actors, {len(ttp_cache)} attack patterns, "
                    f"{len(clusters)} reports)")
     
-    return bundle.serialize(pretty=True)
+    return bundle.serialize(pretty=True)  # type: ignore[no-any-return]
 
 
 def generate_summary_stats(
@@ -1517,7 +1530,7 @@ def create_individual_cluster(story: ValidatedStory) -> DedupedStory:
             "title": story.title,
             "link": story.link,
             "feed_name": story.feed_name,
-            "published": story.published,
+            "published": story.published or "",
         }],
         confidence=story.confidence,
     )
@@ -1722,14 +1735,17 @@ def main() -> int:
     
     if not candidate_items:
         logger.warning("No candidate items found")
-        validated = []
-        clusters = []
+        validated: List[ValidatedStory] = []
+        clusters: List[DedupedStory] = []
     elif args.dry_run:
         logger.info("Skipping validation (dry run)")
         validated = []
         clusters = []
     else:
         # 2) Process candidates concurrently
+        if client is None:
+            raise ValueError("Client not initialized - cannot process candidates")
+        
         validated, validation_failures = process_candidates_concurrent(
             candidate_items=candidate_items,
             threat_actors=threat_actors,
@@ -1758,7 +1774,7 @@ def main() -> int:
             logger.info(f"Flagged {low_confidence_count} stories with confidence below {args.flag_low_confidence}")
 
         # 3) Dedup clusters
-        clusters: List[DedupedStory] = []
+        clusters = []
         if validated:
             # Skip dedup if we only have 1-2 stories (unlikely to be duplicates)
             if len(validated) <= 2:
@@ -1782,6 +1798,9 @@ def main() -> int:
                 ]
             else:
                 logger.info("Deduplicating stories...")
+                if client is None:
+                    raise ValueError("Client not initialized - cannot deduplicate stories")
+                
                 clusters = openai_dedup_stories(
                     client=client,
                     model=model,
