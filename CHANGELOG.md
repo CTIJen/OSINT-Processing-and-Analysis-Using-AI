@@ -134,7 +134,7 @@ See `IMPROVEMENTS.md` for detailed migration instructions and `SUMMARY_OF_CHANGE
 
 ## Future Releases
 
-See [GitHub Issues](https://github.com/yourusername/threat-intelligence-hunter/issues) for planned features and enhancements.
+See [GitHub Issues](https://github.com/CTIJen/OSINT-Processing-and-Analysis-Using-AI/issues) for planned features and enhancements.
 
 ### Potential Features
 - Unit tests and integration tests

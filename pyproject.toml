@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [
-    {name = "Your Organization", email = "your-email@example.com"}
+    {name = "CTIJen", email = "93937324+CTIJen@users.noreply.github.com"}
 ]
 keywords = ["threat-intelligence", "cybersecurity", "threat-hunting", "osint", "ai"]
 classifiers = [
@@ -54,9 +54,9 @@ dev = [
 threat-hunt = "threat_hunting_script_v2:main"
 
 [project.urls]
-Homepage = "https://github.com/YOUR-ORG/threat-intelligence-hunter"
-Issues = "https://github.com/YOUR-ORG/threat-intelligence-hunter/issues"
-Documentation = "https://github.com/YOUR-ORG/threat-intelligence-hunter#readme"
+Homepage = "https://github.com/CTIJen/OSINT-Processing-and-Analysis-Using-AI"
+Issues = "https://github.com/CTIJen/OSINT-Processing-and-Analysis-Using-AI/issues"
+Documentation = "https://github.com/CTIJen/OSINT-Processing-and-Analysis-Using-AI#readme"
 
 [tool.pytest.ini_options]
 minversion = "7.0"

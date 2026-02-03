@@ -34,8 +34,8 @@
 
 ```bash
 # Clone the repository
-git clone https://github.com/YOUR-ORG/threat-intelligence-hunter.git
-cd threat-intelligence-hunter
+git clone https://github.com/CTIJen/OSINT-Processing-and-Analysis-Using-AI.git
+cd OSINT-Processing-and-Analysis-Using-AI
 
 # Install dependencies
 pip install -r requirements.txt
@@ -81,8 +81,8 @@ pip install "openai>=1.50.0,<1.60.0"
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/YOUR-ORG/threat-intelligence-hunter.git
-   cd threat-intelligence-hunter
+   git clone https://github.com/CTIJen/OSINT-Processing-and-Analysis-Using-AI.git
+   cd OSINT-Processing-and-Analysis-Using-AI
    ```
 
 2. **Create a virtual environment (recommended):**
@@ -500,7 +500,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed guidelines.
 
 ```bash
 # Clone your fork
-git clone https://github.com/YOUR-ORG/threat-intelligence-hunter.git
+git clone https://github.com/YOUR-USERNAME/OSINT-Processing-and-Analysis-Using-AI.git
 
 # Create virtual environment
 python3 -m venv venv
@@ -525,7 +525,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Contact
 
-- GitHub Issues: [Report a bug or request a feature](https://github.com/YOUR-ORG/threat-intelligence-hunter/issues)
+- GitHub Issues: [Report a bug or request a feature](https://github.com/CTIJen/OSINT-Processing-and-Analysis-Using-AI/issues)
 
 ## Disclaimer
 

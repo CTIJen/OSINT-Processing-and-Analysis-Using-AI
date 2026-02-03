@@ -45,7 +45,7 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD python -c "import yaml; import openai; yaml.safe_load(open('config.yaml')); print('OK')"
 
 # Labels
-LABEL maintainer="your-email@example.com"
+LABEL maintainer="93937324+CTIJen@users.noreply.github.com"
 LABEL description="AI-powered threat intelligence monitoring and analysis"
 LABEL version="1.0.0"
 
