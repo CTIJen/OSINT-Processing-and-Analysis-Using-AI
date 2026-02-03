@@ -121,8 +121,8 @@ python threat_hunting_script_v2.py --max-items 3 --no-cache
 
 ```bash
 # Clone your fork
-git clone https://github.com/YOUR_USERNAME/threat-intelligence-hunter.git
-cd threat-intelligence-hunter
+git clone https://github.com/YOUR_USERNAME/OSINT-Processing-and-Analysis-Using-AI.git
+cd OSINT-Processing-and-Analysis-Using-AI
 
 # Create virtual environment
 python3 -m venv venv
